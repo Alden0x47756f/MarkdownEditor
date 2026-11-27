@@ -10,6 +10,7 @@ import { checkContextAndImages } from './context-images.js';
 import { checkThemes } from './appearance.js';
 import { checkLists } from './lists.js';
 import { checkBlockKeys } from './block-keys.js';
+import { checkHorizontalRules } from './horizontal-rules.js';
 import { checkListBreaks } from './list-breaks.js';
 import { checkSelectionDeletion } from './selection-delete.js';
 import { checkSelectAll } from './select-all.js';
@@ -56,6 +57,7 @@ try {
   };
   await page.goto('https://editor.local/index.html');
   await page.waitForFunction(() => window.records.some(x => x.type === 'ready'));
+  await checkHorizontalRules(page, send, snapshot);
   await checkBlockKeys(page, send, snapshot);
   await checkListBreaks(page, send, snapshot);
   await checkArrowNavigation(page, send, snapshot);

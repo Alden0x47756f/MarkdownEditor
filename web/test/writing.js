@@ -56,7 +56,7 @@ export async function checkWriting(page, send, snapshot) {
     bold: ['****', 2], italic: ['**', 1], strike: ['~~~~', 2], inlineCode: ['\x60\x60', 1], mathInline: ['$$', 1],
     link: ['[]()', 1], quote: ['> ', 2],
     mathBlock: ['$$\n\n$$', 3], toc: ['[TOC]', 5],
-    hr: ['---', 3], paragraph: ['', 0], ...Object.fromEntries(Array.from({ length: 6 }, (_, i) => ['h' + (i + 1), ['#'.repeat(i + 1) + ' ', i + 2]])),
+    paragraph: ['', 0], ...Object.fromEntries(Array.from({ length: 6 }, (_, i) => ['h' + (i + 1), ['#'.repeat(i + 1) + ' ', i + 2]])),
   };
   for (const [id, [raw, caret]] of Object.entries(skeletons)) {
     await load('');

@@ -15,7 +15,7 @@ import go from 'highlight.js/lib/languages/go';
 import bash from 'highlight.js/lib/languages/bash';
 import json from 'highlight.js/lib/languages/json';
 import sql from 'highlight.js/lib/languages/sql';
-import { lineOffsets } from './model.js';
+import { contentEnd, lineOffsets } from './model.js';
 import { listModel } from './lists.js';
 import 'katex/dist/katex.min.css';
 
@@ -396,6 +396,7 @@ export function layout(text, context = {}) {
   const nextSuffix = context.htmlOutline?.suffixes ?? new Map();
   const groups = [];
   const fences = [];
+  const nestedRules = new Map();
   const prior = context.windowSyntax?.equations;
   const repeatedFence = /^math(?:\s|$)/i.test(context.windowSyntax?.fence?.info?.trim() || '');
   let current, equations = prior ? prior.dollars + (prefs.mathBrackets ? prior.brackets : 0)
@@ -420,6 +421,13 @@ export function layout(text, context = {}) {
       }
     }
     if (token.type === 'fence' || token.type === 'code_block') fences.push(token);
+    if (token.type === 'hr' && token.level > 0 && token.map) {
+      const line = token.map[0], start = offsets[line];
+      const end = contentEnd(text, start, offsets[line + 1]);
+      nestedRules.set(line, { start, end });
+      token.attrSet('data-rule-line', String(line));
+      current.hasNestedRule = true;
+    }
     if (token.level === 0 && token.map) {
       current = { begin: i, end: tokens.length, first: token.map[0], last: token.map[1] };
       if (groups.length) groups[groups.length - 1].end = i;
@@ -435,15 +443,22 @@ export function layout(text, context = {}) {
   }
   const blocks = groups.map(group => {
     const start = offsets[group.first];
+    if (group.hasNestedRule) {
+      // The reveal-on-focus editor can expose just the clicked paragraph,
+      // keeping thematic breaks inside the same list or quote non-editable.
+      for (let i = group.begin; i < group.end; i++) {
+        const token = tokens[i];
+        if (token.map && (token.type === 'paragraph_open' || token.type === 'heading_open'))
+          token.attrSet('data-edit-lines', token.map.join(':'));
+      }
+    }
     let last = group.last;
     if (context.editableGaps && ['ordered_list_open','bullet_list_open'].includes(tokens[group.begin].type)) {
       // markdown-it can include trailing blank lines in a list token's map.
       while (last > group.first + 1 && !lists.continuationLines.has(last - 1) &&
           !text.slice(offsets[last - 1], offsets[last] ?? text.length).trim()) last--;
     }
-    let end = offsets[last] ?? text.length;
-    if (end > start && text[end - 1] === '\n') end--;
-    if (end > start && text[end - 1] === '\r') end--;
+    const end = contentEnd(text, start, offsets[last]);
     return { start, end, line: group.first, last, type: tokens[group.begin].type, html: () => {
       const body = tokens.slice(group.begin, group.end);
       if (body.length === 3 && body[0].type === 'paragraph_open' && /^\[toc\]$/i.test(body[1].content.trim())) {
@@ -456,7 +471,7 @@ export function layout(text, context = {}) {
       return md.renderer.render(body, md.options, env);
     } };
   });
-  return { text, blocks, outline, offsets, fences, lists, equations };
+  return { text, blocks, outline, offsets, fences, nestedRules, lists, equations };
 }
 md.renderer.rules.task_indicator = (tokens, i) => '<span class="check' + (tokens[i].meta ? ' checked' : '')
   + '" role="checkbox" tabindex="0" aria-checked="' + tokens[i].meta + '" aria-label="任务完成状态">' + (tokens[i].meta ? '✓' : '') + '</span>';

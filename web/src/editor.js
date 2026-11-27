@@ -1,4 +1,4 @@
-import { DocumentText, normalize, rawIndex, replacement, textareaEdit } from './model.js';
+import { contentEnd, DocumentText, normalize, rawIndex, replacement, textareaEdit } from './model.js';
 import { withBlankLines } from './blank-lines.js';
 import { CaretLines } from './caret-lines.js';
 import { setSidebarInset } from './sidebar.js';
@@ -111,7 +111,9 @@ function changed() {
 function section(block, index) {
   const el = document.createElement('section');
   el.className = block.blank ? 'block blank-lines' : 'block';
+  if (block.type === 'hr') el.classList.add('rule-block');
   el.dataset.index = index;
+  el.dataset.sourceLine = block.line;
   el.innerHTML = block.html();
   if (markdownOptions.codeNumbers) for (const body of el.querySelectorAll('.code-body')) numberCode(body, body.querySelector('code').textContent);
   return el;
@@ -303,14 +305,30 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
   rich.positions(pos - start, selectionEnd - start);
 }
 
+function ruleSeparatorAfter(last, insert) {
+  if (!insert) return '';
+  if (active.ruleEdge) return active.ruleEdge.suffix;
+  // Filling the final blank row above a dashed rule needs a separator. Without
+  // it Markdown would turn the new paragraph and the rule into a Setext heading.
+  if (model.blocks[active.index]?.blank && active.start + last === active.end) {
+    const next = model.blocks[active.index + 1];
+    if (next?.type === 'hr' && /^ {0,3}-{3,}[ \t]*$/.test(doc.text.slice(next.start, next.end))) {
+      const eol = doc.text.slice(active.end, next.start);
+      if (/^(?:\r\n|\r|\n)$/.test(eol) && !/[\r\n]$/.test(insert)) return eol;
+    }
+  }
+  return '';
+}
+
 function replaceRendered(first, last, insert, caret, selectionEnd, forceRender = false) {
   const { start, end, rich, pendingGap = '' } = active;
   const gap = insert ? pendingGap : '';
-  const committed = doc.replace(start + first, start + last, gap + insert);
+  const suffix = ruleSeparatorAfter(last, insert);
+  const committed = doc.replace(start + first, start + last, gap + insert + suffix);
   if (!committed && !forceRender) return;
   lastPosition = start + gap.length + caret;
   const nextEnd = end + gap.length + insert.length - (last - first);
-  if (!forceRender && !gap && !model.blocks[active.index]?.blank
+  if (!forceRender && !active.ruleEdge && !gap && !model.blocks[active.index]?.blank
       && rich.patchText(first, last, insert, doc.text.slice(start, nextEnd))) {
     active.end = nextEnd;
     rich.positions(caret, selectionEnd);
@@ -510,6 +528,49 @@ function listMarginPosition(item, x, y) {
     ? active.end - active.originalEnd : 0);
 }
 
+// A thematic break has no editable glyph. At a document edge, show an empty
+// paragraph and defer its separating newlines until the first actual edit.
+function focusBesideRule(index, direction) {
+  const forward = direction > 0;
+  if (active || model.text !== doc.text) {
+    const section = paper.querySelector('.rule-block[data-index="' + index + '"]');
+    const start = section && logicalBlock(section)?.start;
+    redraw();
+    index = model.blocks.findIndex(block => block.type === 'hr' && block.start === start);
+  }
+  if (model.blocks[index]?.type !== 'hr') return false;
+  while (model.blocks[index + direction]?.type === 'hr') index += direction;
+  const rule = model.blocks[index], neighbor = paper.children[index + direction];
+  if (neighbor) {
+    const walker = hostWalker(neighbor);
+    const host = (forward ? walker.firstChild() : walker.lastChild()) || neighbor;
+    return enterCaretHost(host, forward, false);
+  }
+  return openRuleEdge(index, direction, rule);
+}
+
+function openRuleEdge(index, direction, rule) {
+  const forward = direction > 0;
+  let pos = forward ? rule.end : rule.start;
+  const eol = doc.text.slice(rule.end, rule.end + 2).match(/^(?:\r\n|\r|\n)/)?.[0]
+    || doc.text.slice(Math.max(0, rule.start - 2), rule.start).match(/(?:\r\n|\r|\n)$/)?.[0] || doc.eol;
+  const row = document.createElement('section');
+  row.className = 'block';
+  paper.children[index].insertAdjacentElement(forward ? 'afterend' : 'beforebegin', row);
+  // Reveal-on-focus hides existing blank rows. Use one when available.
+  let suffix = forward ? '' : eol + eol;
+  if (!forward && rule.line > 0) {
+    const prior = doc.text.slice(model.offsets[rule.line - 1], rule.start);
+    const blank = /^([ \t]*)(\r\n|\r|\n)$/.exec(prior);
+    if (blank) { pos -= blank[2].length; suffix = blank[2]; }
+  }
+  if (forward && model.offsets[rule.last] === doc.text.length) pos = doc.text.length;
+  activateRendered(pos, pos, row, pos, pos, -1);
+  active.ruleEdge = { side: direction, ruleEnd: rule.end, suffix };
+  if (forward && pos === rule.end) active.pendingGap = eol;
+  return true;
+}
+
 function editAt(position, selectionEnd = position) {
   const pos = Math.max(0, Math.min(position, doc.text.length));
   // A click in a freshly rendered document only needs to attach an editing host.
@@ -535,6 +596,10 @@ function editAt(position, selectionEnd = position) {
   let index = model.blocks.findIndex(b => b.start <= pos && pos <= b.end);
   if (index >= 0 && selectionEnd <= model.blocks[index].end) {
     const b = model.blocks[index];
+    if (b.type === 'hr' && pos === selectionEnd) {
+      focusBesideRule(index, pos === b.start ? -1 : 1);
+      return;
+    }
     let el = paper.children[index];
     let start = b.start;
     let end = b.end;
@@ -560,6 +625,15 @@ function editAt(position, selectionEnd = position) {
       }
       activateRendered(start, end, el, pos, selectionEnd, index);
       return;
+    }
+    for (const paragraph of el.querySelectorAll('[data-edit-lines]')) {
+      const [line, last] = paragraph.dataset.editLines.split(':').map(Number);
+      const from = model.offsets[line];
+      const to = contentEnd(doc.text, from, model.offsets[last]);
+      if (from <= pos && selectionEnd <= to) {
+        activate(from, to, paragraph, pos, selectionEnd, index);
+        return;
+      }
     }
     // Nested lists/quotes can share a top-level block with a fenced code editor.
     // Only expose the contiguous text on this side of the fence.
@@ -996,6 +1070,13 @@ function editInlineObject(object) {
 
 paper.addEventListener('click', e => {
   const target = e.target;
+  const nestedRule = target.closest('hr[data-rule-line]');
+  if (nestedRule && !readOnly && getSelection().isCollapsed) {
+    const rect = nestedRule.getBoundingClientRect();
+    const forward = e.clientY >= (rect.top + rect.bottom) / 2;
+    enterCaretHost(nestedRule, forward, false);
+    return;
+  }
   const link = target.closest('a[href]');
   if (link) {
     e.preventDefault();
@@ -1014,6 +1095,12 @@ paper.addEventListener('click', e => {
   const object = target.closest('eq[data-tex],eqn[data-tex],img');
   if (object && editInlineObject(object)) return;
   if (target.closest('summary') || !window.getSelection().isCollapsed) return;
+  const rule = target.closest('.rule-block');
+  if (rule) {
+    const line = rule.querySelector('hr').getBoundingClientRect();
+    focusBesideRule(Number(rule.dataset.index), e.clientY < (line.top + line.bottom) / 2 ? -1 : 1);
+    return;
+  }
   if (target.closest('.inline-mark-source') && active?.rich?.mark) { active.rich.capture(); return; }
   const hit = document.caretRangeFromPoint(e.clientX, e.clientY);
   if (revealInlineMark(target, hit)) return;
@@ -1237,7 +1324,7 @@ function wrap(open, close) {
   const selection = window.getSelection();
   const range = !sourceMode && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
   const dragged = range && !range.collapsed && paper.contains(range.commonAncestorContainer) && !!range.toString();
-  if (!dragged && (sourceMode || editorOptions.revealMarkupOnFocus || (active?.input.isConnected && !active.rich))) {
+  if (!dragged && (sourceMode || editorOptions.revealMarkupOnFocus || active?.ruleEdge || (active?.input.isConnected && !active.rich))) {
     const field = ensureInput();
     const text = field.value.slice(field.selectionStart, field.selectionEnd);
     insertText(open + text + close, open.length, open.length + text.length);
@@ -1278,7 +1365,7 @@ function setListKind(id) {
     prefixLines(marker);
     return;
   }
-  if (active?.pendingGap) {
+  if (active?.pendingGap || active?.ruleEdge) {
     insertText(marker(0));
     editAt(selectedPosition());
     return;
@@ -1366,7 +1453,7 @@ function formatHeading(level, direction = 0) {
   }
   const useSetext = value => value > 0 && value <= 2 && markdownOptions.headingStyle === 'setext';
   const prefix = value => value ? '#'.repeat(value) + ' ' : '';
-  if (active?.pendingGap) {
+  if (active?.pendingGap || active?.ruleEdge) {
     const next = step(0);
     insertText(useSetext(next) ? '\n' + (next === 1 ? '===' : '---') : prefix(next), useSetext(next) ? 0 : prefix(next).length);
     return;
@@ -1479,7 +1566,8 @@ function insertImage(url) {
   const input = ensureInput();
   const alt = input.value.slice(input.selectionStart, input.selectionEnd).replace(/\n/g, ' ').replace(/[\\[\]]/g, '\\$&');
   const image = '![' + alt + '](' + url + ')';
-  if (!alt && !active?.pendingGap) {
+  const afterRule = active?.ruleEdge?.side === 1 && active.start === active.ruleEdge.ruleEnd;
+  if (!alt && (afterRule || (!active?.pendingGap && !active?.ruleEdge))) {
     const at = selectedPosition();
     const parsed = model.text === doc.text ? model : layout(doc.text, context);
     const eol = doc.text.slice(at).match(/\r\n|\r|\n/)?.[0] || doc.eol;
@@ -1619,6 +1707,68 @@ function enterBeforeSourceHeading(event) {
   return insertLineBeforeHeading(first);
 }
 
+// Delete the physical Markdown line as one undoable edit. Keeping the other
+// line endings matters for both blank paragraphs and files with mixed EOLs.
+function removeSourceLine(start, end, caret) {
+  const next = end + (/^(?:\r\n|[\r\n])/.exec(doc.text.slice(end, end + 2))?.[0].length ?? 0);
+  doc.replace(start, next, '');
+  lastPosition = Math.max(start, caret - (next - start));
+  editAt(lastPosition);
+  changed();
+  return true;
+}
+
+function backspaceRule() {
+  if (sourceMode || readOnly || !active) return false;
+  const editor = active.rich?.root ?? active.input;
+  if (!editor.contains(document.activeElement)) return false;
+  const section = editor.closest('section.block');
+  if (!section) return false;
+  const selection = getSelection();
+  if (active.rich) {
+    if (!selection.isCollapsed || !editor.contains(selection.focusNode)) return false;
+  } else {
+    if (editor.selectionStart !== editor.selectionEnd) return false;
+    if (editor.selectionStart && (!editor.parentElement.hasAttribute('data-edit-lines') ||
+        !/^(?:[ \t]*>[ \t]?)+$/.test(editor.value.slice(0, editor.selectionStart)))) return false;
+  }
+  const node = active.rich ? selection.focusNode : editor;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const host = active.formula?.matches('eqn') ? active.formula : element.closest(hostSelector) ?? section;
+  const previous = siblingHost(host, false);
+  const blank = previous?.closest('section.blank-lines');
+  const separator = blank ? siblingHost(blank, false) : previous;
+  if (!separator?.matches('.rule-block,hr[data-rule-line]')) return false;
+
+  // A table or list part can have several editing fields. An offset of zero
+  // inside a later cell or formatting run is still in the middle of the row.
+  const cell = active.region?.cell ?? active.markCell;
+  if (cell && cell !== host.rows?.[0]?.cells[0]) return false;
+  if (!active.fence && host !== active.formula) {
+    const before = document.createRange();
+    before.selectNodeContents(cell ?? host);
+    if (active.rich) before.setEnd(node, selection.focusOffset);
+    else before.setEndBefore(active.formula ?? editor);
+    if (before.toString() || before.cloneContents().querySelector('img,br,eq,eqn')) return false;
+  }
+
+  const following = logicalBlock(section)?.start ?? active.start;
+  if (blank) {
+    // One compact host may represent several visible blank rows. Delete the
+    // nearest row first, so Backspace cannot jump over it to the separator.
+    const { start, end } = logicalBlock(blank);
+    if (/\S/.test(doc.text.slice(end, following))) return false;
+    const line = doc.text.slice(start, end);
+    const last = start + Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1;
+    return removeSourceLine(last, end, selectedPosition());
+  }
+  const rule = separator.closest('.rule-block');
+  const parsed = rule || model.text === doc.text ? model : layout(doc.text, context);
+  const bounds = rule ? logicalBlock(rule) : parsed.nestedRules.get(Number(separator.dataset.ruleLine));
+  if (!bounds || /\S/.test(doc.text.slice(bounds.end, following))) return false;
+  return removeSourceLine(bounds.start, bounds.end, selectedPosition());
+}
+
 function backspaceToList(event) {
   if (event.key !== 'Backspace' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
       sourceMode || !active || active.listPart || active.region || active.fence || active.formula) return false;
@@ -1674,6 +1824,9 @@ function moveRenderedEdge(event) {
     // Keep Backspace/Delete away from invisible delimiters at document edges.
     return true;
   }
+  // Never join visible text to the literal rule markers when deleting a
+  // paragraph boundary. Backspace from the other side handles the whole row.
+  if (sibling.type === 'hr') return true;
   const from = next ? end : sibling.end;
   const to = next ? sibling.start : start;
   // Joining a paragraph directly to a GFM table changes its header or last row.
@@ -1695,7 +1848,22 @@ function moveRenderedEdge(event) {
 
 // A single section can contain a quotation, several nested list items and a
 // code fence. Follow their rendered order; Markdown marker offsets aren't rows.
-const hostSelector = '[data-list-part],pre[data-fence],table[data-table-end],.blank-line-text,.list-gap,h1,h2,h3,h4,h5,h6,p,eqn[data-tex]';
+const hostSelector = '[data-list-part],pre[data-fence],table[data-table-end],.blank-line-text,.list-gap,h1,h2,h3,h4,h5,h6,p,eqn[data-tex],hr[data-rule-line]';
+function focusNestedRuleEdge(hr, forward) {
+  let section = hr.closest('section.block');
+  if (active || model.text !== doc.text) {
+    const start = logicalBlock(section).start;
+    const ordinal = [...section.querySelectorAll('hr[data-rule-line]')].indexOf(hr);
+    redraw();
+    section = paper.children[model.blocks.findIndex(block => block.start === start)];
+    hr = section?.querySelectorAll('hr[data-rule-line]')[ordinal];
+    if (!hr) return false;
+  }
+  const line = Number(hr.dataset.ruleLine);
+  const rule = model.nestedRules.get(line);
+  return !!rule && openRuleEdge(Number(section.dataset.index), forward ? 1 : -1, { ...rule, line, last: line + 1 });
+}
+
 function hostWalker(section) {
   return document.createTreeWalker(section, NodeFilter.SHOW_ELEMENT, el => {
     if (el.matches('table:not([data-table-end]),.toc,.katex,.graphic-preview,.metadata')) return NodeFilter.FILTER_REJECT;
@@ -1725,6 +1893,12 @@ paper.addEventListener('beforeinput', event => {
   verticalColumn = null;
   if (!event.inputType.startsWith('delete') && !event.inputType.startsWith('insert')) return;
   const plan = tableSelectionPlan();
+  if (!plan && event.inputType === 'deleteContentBackward' && !event.isComposing &&
+      window.getSelection().isCollapsed && backspaceRule()) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   if (!plan) return;
   event.preventDefault();
   event.stopPropagation();
@@ -1789,6 +1963,18 @@ function putCaret(host, point) {
 }
 
 function enterCaretHost(host, forward, vertical) {
+  // A thematic break has a box, but no text caret. Skip the whole run in
+  // one keystroke and keep the desired column when entering the next row.
+  while (host?.matches('.rule-block,hr[data-rule-line]')) {
+    const rule = host;
+    host = siblingHost(host, forward);
+    if (!host) {
+      const section = rule.closest('.rule-block');
+      if (section) focusBesideRule(Number(section.dataset.index), forward ? 1 : -1);
+      else focusNestedRuleEdge(rule, forward);
+      return true;
+    }
+  }
   if (!host) return false;
   if (host.matches('.blank-line-text')) {
     const text = host.firstChild;
@@ -1934,6 +2120,10 @@ document.addEventListener('keydown', e => {
   if (readOnly) return;
   if (arrowInTable(e, cell)) { e.preventDefault(); return; }
   if (!e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'Backspace' || e.key === 'Delete') && eraseDocumentSelection()) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Backspace' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && backspaceRule()) {
     e.preventDefault();
     return;
   }
@@ -2185,7 +2375,13 @@ bridge?.addEventListener('message', ({ data }) => {
     case 'pageScroll': viewport?.scroll(data.direction, data.page === true); break;
     case 'snapshot': {
       syncInput();
-      const text = active?.rich?.composition ? doc.text.slice(0, active.start) + active.rich.snapshot() + doc.text.slice(active.end) : doc.text;
+      let text = doc.text;
+      if (active?.rich?.composition) {
+        const { rich, start, end, pendingGap } = active;
+        const draft = rich.composition.text;
+        const suffix = ruleSeparatorAfter(rawIndex(rich.raw, rich.composition.end), draft);
+        text = text.slice(0, start) + (draft && pendingGap || '') + rich.snapshot() + suffix + text.slice(end);
+      }
       send('snapshot', { token: data.token, text });
       break;
     }

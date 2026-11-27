@@ -1,3 +1,5 @@
+import { lineOffsets } from './model.js';
+
 // Associate rendered text runs with their original inline Markdown. Positions
 // remain UTF-16 source offsets, even when one glyph came from an HTML entity.
 export function decodeRun(raw) {
@@ -46,6 +48,7 @@ export function inlineRuns(root, raw) {
   if (cached?.raw === raw) return cached.entries;
   const { text, offsets } = decodeRun(raw);
   const found = [], spans = new WeakMap();
+  let lines;
   let cursor = 0;
   function visit(node) {
     if (node.nodeType === Node.ELEMENT_NODE) {
@@ -112,6 +115,13 @@ export function inlineRuns(root, raw) {
           while (cursor < text.length && offsets[cursor] < end) cursor++;
         }
         cursor += /^(?:\s*\$\$|\$|\)|\])/.exec(text.slice(cursor))?.[0].length || 0;
+      } else if (node.matches('hr[data-rule-line]')) {
+        // A quote or list can own text on both sides of the rule. Resume the
+        // source map at its actual line end, including container prefixes.
+        lines ??= lineOffsets(raw);
+        const line = Number(node.dataset.ruleLine) - Number(root.dataset.sourceLine || 0);
+        const end = lines[line + 1] ?? raw.length;
+        while (cursor < text.length && offsets[cursor] < end) cursor++;
       } else if (node.matches('.toc,hr,.metadata,.graphic-preview')) {
         if (node.parentElement === root || root.childElementCount === 1) cursor = text.length;
       } else {

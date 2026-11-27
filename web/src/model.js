@@ -9,6 +9,13 @@ export function lineOffsets(text) {
   return starts;
 }
 
+// A parser line range includes its final newline; an editable range ends before it.
+export function contentEnd(text, start, next = text.length) {
+  if (next > start && text[next - 1] === '\n') next--;
+  if (next > start && text[next - 1] === '\r') next--;
+  return next;
+}
+
 export function rawIndex(text, index) {
   let cursor = 0;
   for (let count = 0; count < index && cursor < text.length; count++, cursor++) {
