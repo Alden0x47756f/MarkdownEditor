@@ -33,6 +33,7 @@ VersionInfoDescription=MarkdownEditor 安装程序
 VersionInfoVersion={#AppVersion}
 CloseApplications=yes
 RestartApplications=no
+ChangesAssociations=yes
 
 [Languages]
 Name: "zhCN"; MessagesFile: "{#ChineseLanguageFile}"
@@ -50,10 +51,20 @@ Name: "{userdesktop}\{#ShortcutName}"; Filename: "{app}\MarkdownEditor.exe"; Wor
 Name: "{userprograms}\{#ShortcutName}"; Filename: "{app}\MarkdownEditor.exe"; WorkingDir: "{app}"; Tasks: startmenuicon
 
 [Run]
+Filename: "{app}\MarkdownEditor.exe"; Parameters: "--register-md"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; Check: OwnsMarkdownRegistration
 Filename: "{app}\MarkdownEditor.exe"; Description: "打开 MarkdownEditor"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 #include "prerequisites.iss"
+
+function OwnsMarkdownRegistration: Boolean;
+var
+  Command: String;
+begin
+  Result := (GetEnv('MARKDOWNEDITOR_DISABLE_SHELL_INTEGRATION') <> '1') and
+    RegQueryStringValue(HKCU, 'Software\Classes\MarkdownEditor.Markdown\shell\open\command', '', Command) and
+    (CompareText(Command, ExpandConstant('"{app}\MarkdownEditor.exe" "%1"')) = 0);
+end;
 
 procedure InitializeWizard;
 begin

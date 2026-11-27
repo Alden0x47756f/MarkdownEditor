@@ -21,6 +21,16 @@
     <PackageReference Include="PDFsharp" Version="6.2.4" />
     <PackageReference Include="Markdig" Version="0.41.3" />
   </ItemGroup>
+  <!-- Explorer caches by icon location. Change the location when the artwork changes. -->
+  <Target Name="IncludeDocumentIcon" BeforeTargets="AssignTargetPaths">
+    <GetFileHash Files="$(ApplicationIcon)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="DocumentIconHash" />
+    </GetFileHash>
+    <ItemGroup>
+      <Content Include="$(ApplicationIcon)" Link="icons\md-$(DocumentIconHash.Substring(0, 16)).ico"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
   <!-- The WebView2 SDK also adds its WPF assembly to WinForms projects. -->
   <Target Name="SelectWinFormsWebView" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
 
@@ -43,13 +44,22 @@ internal static class MarkdownFileAssociation
             SHChangeNotify(0x08000000 /* SHCNE_ASSOCCHANGED */, 0, IntPtr.Zero, IntPtr.Zero);
     }
 
+    static string DocumentIcon(string exe)
+    {
+        using var artwork = typeof(Program).Assembly.GetManifestResourceStream(typeof(Program), AppName + ".ico");
+        if (artwork is null) return exe;
+        string hash = Convert.ToHexString(SHA256.HashData(artwork))[..16];
+        string path = Path.Combine(Path.GetDirectoryName(exe)!, "icons", $"md-{hash}.ico");
+        return File.Exists(path) ? path : exe;
+    }
+
     // The root is HKCU in the app. Registration only advertises a handler and can be
     // repeated after the portable directory moves without touching the chosen handler.
     internal static bool Register(RegistryKey root, string executable)
     {
         string exe = Path.GetFullPath(executable);
         string command = $"\"{exe}\" \"%1\"";
-        string icon = $"\"{exe}\",0";
+        string icon = $"\"{DocumentIcon(exe)}\",0";
         string handler = Classes + ProgId;
         string application = Classes + @"Applications\" + Path.GetFileName(exe);
         bool changed = false;
@@ -65,6 +75,7 @@ internal static class MarkdownFileAssociation
         Write(handler + @"\DefaultIcon", "", icon);
         Write(handler + @"\shell\open\command", "", command);
         Write(application, "FriendlyAppName", AppName);
+        Write(application + @"\DefaultIcon", "", icon);
         Write(application + @"\SupportedTypes", ".md", "");
         Write(application + @"\shell\open\command", "", command);
         Write(Capabilities, "ApplicationName", AppName);

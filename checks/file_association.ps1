@@ -39,6 +39,7 @@ public static class AssociationCommandLine {
     $root = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($rootName)
     function Stored([string]$path, [string]$name = '') {
         $k = $root.OpenSubKey($path)
+        if ($null -eq $k) { return $null }
         try { $k.GetValue($name) } finally { $k.Dispose() }
     }
     $md = 'Software\Classes\.md'
@@ -50,6 +51,24 @@ public static class AssociationCommandLine {
     if ($register.Invoke($null, @($root, $exe))) { throw 'Registration not idempotent' }
     $caps = Stored 'Software\RegisteredApplications' 'MarkdownEditor'
     if ((Stored "$caps\FileAssociations" '.md') -ne 'MarkdownEditor.Markdown') { throw 'Missing capability' }
+    function Assert-Icon([string]$path) {
+        $expected = '"' + $path + '",0'
+        if ((Stored "$handler\DefaultIcon") -cne $expected -or
+            (Stored 'Software\Classes\Applications\MarkdownEditor.exe\DefaultIcon') -cne $expected -or
+            (Stored $caps 'ApplicationIcon') -cne $expected) { throw "Incorrect registered icon: $path" }
+    }
+    Assert-Icon $exe
+    $sourceIcon = Join-Path $PSScriptRoot '../assets/MarkdownEditor.ico'
+    $hash = (Get-FileHash -LiteralPath $sourceIcon).Hash
+    $relativeIcon = 'icons\md-' + $hash.Substring(0, 16) + '.ico'
+    $builtIcon = Join-Path (Split-Path -Parent $dll.Location) $relativeIcon
+    if ((Get-FileHash -LiteralPath $builtIcon).Hash -cne $hash) { throw 'Incorrect packaged document icon' }
+    $upgradedIcon = Join-Path (Split-Path -Parent $exe) $relativeIcon
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $upgradedIcon))
+    [IO.File]::Copy($builtIcon, $upgradedIcon)
+    if (!$register.Invoke($null, @($root, $exe))) { throw 'Upgrading the icon did not signal an association change' }
+    Assert-Icon $upgradedIcon
+    if ($register.Invoke($null, @($root, $exe))) { throw 'Unchanged icon triggered a registration update' }
     $k = $root.OpenSubKey("$md\OpenWithProgids")
     try {
         if ($k.GetValueKind('MarkdownEditor.Markdown') -ne 'None') { throw 'Missing Open With entry' }
@@ -68,6 +87,7 @@ public static class AssociationCommandLine {
     if (!$register.Invoke($null, @($root, $moved)) -or !(Stored "$handler\shell\open\command").Contains($moved)) {
         throw 'Moving the portable app did not update the open command'
     }
+    Assert-Icon $moved
     $calls = [Collections.Generic.List[string]]::new()
     $yes = [Func[Windows.Forms.DialogResult]]{ $calls.Add('yes'); [Windows.Forms.DialogResult]::Yes }
     $no = [Func[Windows.Forms.DialogResult]]{ $calls.Add('no'); [Windows.Forms.DialogResult]::No }
@@ -96,7 +116,7 @@ public static class AssociationCommandLine {
     Reset-Choice
     Run-Offer $yes $true
     if ($calls.Count -ne 0 -or (Profile).MarkdownAssociationChoice -ne 'already-default') { throw 'Prompted current default' }
-    'PASS isolated Open With registration, quoted Unicode file activation, portable relocation, consent and restart.'
+    'PASS isolated Open With registration, icon upgrade and fallback, quoted Unicode file activation, portable relocation, consent and restart.'
 } finally {
     $env:MARKDOWNEDITOR_PROFILE_DIR = $prior
     $env:MARKDOWNEDITOR_DISABLE_SHELL_INTEGRATION = $priorShellSetting
@@ -107,6 +127,11 @@ public static class AssociationCommandLine {
     foreach ($name in 'settings.json','appearance.json') {
         $file = Join-Path $profileDir $name
         if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+    }
+    if ($upgradedIcon -and [IO.File]::Exists($upgradedIcon)) {
+        [IO.File]::Delete($upgradedIcon)
+        [IO.Directory]::Delete((Split-Path -Parent $upgradedIcon))
+        [IO.Directory]::Delete((Split-Path -Parent $exe))
     }
     if ([IO.Directory]::Exists($profileDir)) { [IO.Directory]::Delete($profileDir) }
 }
