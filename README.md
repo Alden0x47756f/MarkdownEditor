@@ -2,9 +2,15 @@
 
 MarkdownEditor 是一款用于阅读和编辑本地 Markdown 文档的 Windows 64 位桌面编辑器。它支持 UTF-8、带 BOM 的文件、中文路径及混合换行。公式字体、语法高亮和排版组件随程序提供。网页图片需要能访问对应地址。
 
+[点击下载 Windows x64 一键安装包（.exe）](https://github.com/Alden0x47756f/MarkdownEditor/releases/download/v1.0.1/MarkdownEditor-1.0.1-Setup-x64.exe)
+
 ## 启动
 
-解压整个发布包，双击 **MarkdownEditor.exe**。可以通过「文件 → 打开」选取文档，也可以从资源管理器把 .md、.markdown、.mdown 或 .txt 文件拖到窗口里的正文或侧栏。文件会在当前窗口打开，有未保存的修改时可以保存、放弃或取消切换。
+**一键安装（推荐）**　双击下载的安装包，选择安装位置，按需勾选桌面和开始菜单快捷方式，然后点击「安装」。向导会检查运行环境，缺少组件时会自动从微软下载并安装。安装完成后可直接启动 MarkdownEditor。
+
+**便携版**　解压整个发布包，双击 **MarkdownEditor.exe**。
+
+可以通过「文件 → 打开」选取文档，也可以从资源管理器把 .md、.markdown、.mdown 或 .txt 文件拖到窗口里的正文或侧栏。文件会在当前窗口打开，有未保存的修改时可以保存、放弃或取消切换。
 
 桌面端使用 **.NET 10 Desktop Runtime x64**，富文本排版和打印使用 **Microsoft Edge WebView2 Runtime**。如果 Windows 提示缺少运行库，安装对应的桌面运行时即可。部门电脑运行发布包无需 Go、Node.js 或 .NET SDK。
 
