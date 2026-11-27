@@ -1,0 +1,86 @@
+{
+  "meta": {
+    "light": {
+      "paper": "#ffffff", "surface": "#ffffff", "panel": "#f7f8fa",
+      "text": "#1c1e21", "muted": "#5d6c7b", "border": "#dee3e9",
+      "accent": "#0064e0", "hover": "#eef2f6", "selected": "#e1ecfb",
+      "heading": "#0a1317", "link": "#0064e0"
+    },
+    "dark": {
+      "paper": "#18191a", "surface": "#242526", "panel": "#202122",
+      "text": "#e4e6eb", "muted": "#aeb7c1", "border": "#41464c",
+      "accent": "#65abff", "hover": "#31353a", "selected": "#263d59",
+      "heading": "#f2f5f9", "link": "#79b5ff"
+    }
+  },
+  "apple": {
+    "light": {
+      "paper": "#ffffff", "surface": "#fafafc", "panel": "#f5f5f7",
+      "text": "#1d1d1f", "muted": "#66666c", "border": "#dedee3",
+      "accent": "#0066cc", "hover": "#eaeaee", "selected": "#dae8f7",
+      "heading": "#1d1d1f", "link": "#0066cc"
+    },
+    "dark": {
+      "paper": "#000000", "surface": "#252527", "panel": "#18181a",
+      "text": "#f5f5f7", "muted": "#b0b0b6", "border": "#38383c",
+      "accent": "#2997ff", "hover": "#303033", "selected": "#183650",
+      "heading": "#ffffff", "link": "#52a9ff"
+    }
+  },
+  "claude": {
+    "light": {
+      "paper": "#faf9f5", "surface": "#faf9f5", "panel": "#f5f0e8",
+      "text": "#3d3d3a", "muted": "#6c6a64", "border": "#e6dfd8",
+      "accent": "#cc785c", "hover": "#efe9de", "selected": "#efddcf",
+      "heading": "#141413", "link": "#984932"
+    },
+    "dark": {
+      "paper": "#181715", "surface": "#252320", "panel": "#1f1e1b",
+      "text": "#eeeae2", "muted": "#b5b0a6", "border": "#454039",
+      "accent": "#e4967c", "hover": "#312d28", "selected": "#4a342a",
+      "heading": "#faf9f5", "link": "#eea58d"
+    }
+  },
+  "cursor": {
+    "light": {
+      "paper": "#f7f7f4", "surface": "#ffffff", "panel": "#f1f1ed",
+      "text": "#5a5852", "muted": "#68665c", "border": "#deddd6",
+      "accent": "#f54e00", "hover": "#eae9e3", "selected": "#f7ddcd",
+      "heading": "#26251e", "link": "#ab3907"
+    },
+    "dark": {
+      "paper": "#1c1b18", "surface": "#282722", "panel": "#22211d",
+      "text": "#e6e5e0", "muted": "#b2afa2", "border": "#444239",
+      "accent": "#ff854a", "hover": "#35332d", "selected": "#4d3325",
+      "heading": "#fafaf7", "link": "#ff945e"
+    }
+  },
+  "opencode": {
+    "light": {
+      "paper": "#fdfcfc", "surface": "#fdfcfc", "panel": "#f8f7f7",
+      "text": "#424245", "muted": "#646262", "border": "#dfdada",
+      "accent": "#201d1d", "hover": "#f1eeee", "selected": "#e4e0e0",
+      "heading": "#201d1d", "link": "#0056b3"
+    },
+    "dark": {
+      "paper": "#201d1d", "surface": "#302c2c", "panel": "#262323",
+      "text": "#e8e5e5", "muted": "#b3aeae", "border": "#484242",
+      "accent": "#fdfcfc", "hover": "#353030", "selected": "#474040",
+      "heading": "#fdfcfc", "link": "#83b8ff"
+    }
+  },
+  "mercury": {
+    "light": {
+      "paper": "#fbfcfd", "surface": "#ffffff", "panel": "#f4f4fb",
+      "text": "#28253b", "muted": "#686779", "border": "#dfdfea",
+      "accent": "#5266eb", "hover": "#f1f0fa", "selected": "#e4e3f8",
+      "heading": "#28253b", "link": "#485bd1"
+    },
+    "dark": {
+      "paper": "#171721", "surface": "#252535", "panel": "#1e1e2a",
+      "text": "#ededf3", "muted": "#b2b2c5", "border": "#39394d",
+      "accent": "#9faeff", "hover": "#2b2b3c", "selected": "#393956",
+      "heading": "#f4f4fa", "link": "#abbbff"
+    }
+  }
+}

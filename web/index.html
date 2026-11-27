@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src https: http: data:; font-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>MarkdownEditor</title>
+</head>
+<body>
+  <main id="page">
+    <article id="paper" class="manuscript" aria-label="Markdown 文档" tabindex="0"></article>
+    <textarea hidden id="source" aria-label="Markdown 源代码" spellcheck="false" wrap="soft"></textarea>
+  </main>
+  <article id="print" class="manuscript" aria-hidden="true"></article>
+  <script type="module" src="./src/editor.js"></script>
+</body>
+</html>

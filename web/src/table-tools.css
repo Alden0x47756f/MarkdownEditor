@@ -1,0 +1,25 @@
+#paper .table-shell { position: relative; }
+#paper .table-shell:not(:has(> .table-tools))::before { content: ""; display: block; height: 1.85rem; }
+#paper .table-shell :is(td,th) { height: calc(2lh + 1.6em); padding-block: .75em; vertical-align: middle; }
+#paper .table-shell:focus-visible { outline-offset: 2px; }
+.table-tools { position: sticky; top: 0; height: 1.85rem; display: flex; align-items: center; gap: 2px;
+  z-index: 3; font: 13px/1.25 "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--text); background: var(--paper); }
+.table-tools > button { display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  height: 26px; min-width: 27px; padding: 3px 5px; border: 0; border-radius: 4px; font: inherit; cursor: pointer;
+  background: transparent; color: var(--muted); }
+.table-tools > button:hover, .table-tools > button[aria-expanded="true"] { color: var(--heading); background: var(--hover); }
+.table-tools > button[aria-pressed="true"] { color: var(--heading); background: var(--selected); }
+.table-tools > button[data-action="more"] { margin-inline-start: auto; }
+.table-tools svg { height: 15px; width: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.table-actions { position: fixed; z-index: 4; width: min(232px, calc(100vw - 8px)); max-height: calc(100vh - 8px);
+  overflow-y: auto; box-sizing: border-box; padding: 4px; border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); background: var(--surface); box-shadow: 0 5px 20px #0002; }
+.table-actions [role="group"] + [role="group"] { border-top: 1px solid var(--border); padding-top: 3px; margin-top: 3px; }
+.table-actions button { display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 7px 9px; font: inherit; text-align: start; background: transparent; color: inherit; border: 0;
+  border-radius: 4px; cursor: pointer; }
+.table-actions button:is(:hover,:focus-visible):enabled { background: var(--hover); }
+.table-actions button:disabled { opacity: .5; cursor: default; }
+.table-tools .table-actions kbd { color: var(--muted); background: transparent; padding: 0; font: inherit; font-size: .88em; }
+#paper .table-shell .table-target { box-shadow: inset 0 0 0 1px var(--link); }
+@media print { .table-tools { display: none !important; } }
