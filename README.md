@@ -1,6 +1,6 @@
 # MarkdownEditor
 
-MarkdownEditor 是一款用于阅读和编辑本地 Markdown 文档的 Windows 64 位桌面编辑器。它支持 UTF-8、带 BOM 的文件、中文路径及混合换行。公式字体、语法高亮和排版组件随程序提供。网页图片需要能访问对应地址。
+MarkdownEditor 是一款相对轻量化的用于阅读和编辑本地 Markdown 文档的 Windows 64 位桌面编辑器。它支持 UTF-8、带 BOM 的文件、中文路径及混合换行。公式字体、语法高亮和排版组件随程序提供。网页图片需要能访问对应地址。
 
 [点击下载 Windows x64 一键安装包（.exe）](https://github.com/Alden0x47756f/MarkdownEditor/releases/download/v1.0.1/MarkdownEditor-1.0.1-Setup-x64.exe)
 
