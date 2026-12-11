@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+
+export async function checkSelectionDeletion(page, send, snapshot) {
+  async function point(needle, offset) {
+    return page.locator('#paper').evaluate((root, [needle, offset]) => {
+      const tree = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node; (node = tree.nextNode());) {
+        const start = node.data.indexOf(needle);
+        if (start < 0) continue;
+        const caret = new Range();
+        caret.setStart(node, start + offset);
+        caret.collapse(true);
+        const box = caret.getBoundingClientRect();
+        return [box.x, box.y + box.height / 2];
+      }
+      throw new Error('Missing text: ' + needle);
+    }, [needle, offset]);
+  }
+  async function drag(start, end) {
+    await page.mouse.move(...start);
+    await page.mouse.down();
+    await page.mouse.move(...end, { steps: 10 });
+    await page.mouse.up();
+    assert.ok(await page.evaluate(() => !getSelection().isCollapsed));
+  }
+
+  // Start on a wrapped line in one item and end inside inline code in another.
+  const start = 'the selected text', end = 'last.value';
+  const sample = [
+    '### Selection sample', '',
+    '- **First item** contains a short introduction.',
+    '- **Second item** contains ' + 'enough words to wrap across the editor. '.repeat(4) + 'Keep ' + start + '.',
+    '- **Middle item** with `inline code` and ordinary text.',
+    '- **Last item** ends with `' + end + '`.', '', '后文',
+  ].join('\r\n');
+  await page.setViewportSize({width: 1120, height: 1280});
+  for (const [reverse, key] of [[false, 'Backspace'], [true, 'Delete']]) {
+    await send({type: 'load', text: sample});
+    await page.getByText('First item', {exact: true}).click(); // Leave a different editing host active.
+    const a = await point(start, 0), b = await point(end, end.length);
+    await drag(reverse ? b : a, reverse ? a : b);
+    const selected = await page.evaluate(() => getSelection().toString());
+    assert.ok(selected.startsWith(start) && selected.endsWith(end), selected);
+    await page.keyboard.press(key);
+    const expected = sample.slice(0, sample.indexOf(start)) + sample.slice(sample.indexOf(end) + end.length + 1);
+    assert.equal(await snapshot(), expected);
+    await page.keyboard.insertText('续');
+    assert.equal(await snapshot(), expected.replace('Keep .', 'Keep 续.'));
+    await send({type: 'command', id: 'undo'});
+    await send({type: 'command', id: 'undo'});
+    assert.equal(await snapshot(), sample);
+  }
+  const crossBlock = '# Heading\r\n\r\nBefore **Alpha** tail\r\n\r\n- middle\r\n- \x60Bravo\x60 after\r\n\r\nEnd';
+  const joined = '# Heading\r\n\r\nBefore **Al**\x60vo\x60 after\r\n\r\nEnd';
+  for (const action of ['Backspace', 'cut', 'deleteSelection']) {
+    await send({type: 'load', text: crossBlock});
+    const a = await point('Alpha', 2), b = await point('Bravo', 3);
+    await drag(a, b);
+    if (action === 'cut') await page.keyboard.press('Control+x');
+    else if (action === 'Backspace') await page.keyboard.press(action);
+    else await send({type: 'command', id: action});
+    assert.equal(await snapshot(), joined, action);
+    await send({type: 'command', id: 'undo'});
+    assert.equal(await snapshot(), crossBlock);
+  }
+  const fullMark = '前文 **this entire\r\nbold run** 后文';
+  await send({type: 'load', text: fullMark});
+  await drag(await point('this entire', 0), await point('bold run', 'bold run'.length));
+  await page.keyboard.press('Backspace');
+  assert.equal(await snapshot(), '前文  后文');
+  console.log('Passed forward/reverse list selections, cross-block cut and deletion, formatting boundaries, caret and undo.');
+  await checkTableSelectionDeletion(page, send, snapshot, point, drag);
+  await page.setViewportSize({width: 1100, height: 800});
+}
+
+async function checkTableSelectionDeletion(page, send, snapshot, point, drag) {
+  const before = '前段开始。\r\n\r\n', after = '\r\n后段结尾。';
+  const table = '| 表头甲 | 表头乙 |\r\n| :--- | ---: |\r\n| 数据甲 | 末格乙 |';
+  const tableDocument = before + table + '\r\n' + after;
+  const load = () => send({type: 'load', text: tableDocument});
+  const command = id => send({type: 'command', id});
+  async function select(a, b) { await drag(await point(...a), await point(...b)); }
+  const copiedText = () => page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    document.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+    return clipboardData.getData('text/plain');
+  });
+  for (const [a, b, expected] of [
+    [['表头乙', 1], ['末格乙', 2], '头乙\n数据甲\t末格'],
+    [['末格乙', 2], ['表头乙', 1], '头乙\n数据甲\t末格'],
+    [['表头甲', 0], ['末格乙', 3], table],
+    [['数据甲', 1], ['后段结尾。', 2], '据甲\t末格乙\r\n\r\n后段'],
+  ]) {
+    await load();
+    await select(a, b);
+    assert.equal(await copiedText(), expected);
+  }
+  for (const [a, b, key] of [
+    [['数据甲', 1], ['后段结尾。', 2], 'Backspace'],
+    [['后段结尾。', 2], ['数据甲', 1], 'Delete'],
+    [['前段开始。', 2], ['表头甲', 1], 'Backspace'],
+    [['前段开始。', 2], ['表头甲', 1], 'Control+Backspace'],
+    [['表头甲', 1], ['末格乙', 3], 'deleteSelection'],
+    [['表头甲', 0], ['末格乙', 2], 'Control+x'],
+  ]) {
+    await load();
+    await select(a, b);
+    if (key === 'deleteSelection') await command(key); else await page.keyboard.press(key);
+    assert.equal(await snapshot(), tableDocument, 'partial table selection: ' + key);
+  }
+  await load();
+  await select(['数据甲', 1], ['后段结尾。', 2]);
+  const cut = await page.evaluate(() => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'existing clipboard');
+    const event = new ClipboardEvent('cut', { clipboardData, bubbles: true, cancelable: true });
+    document.activeElement.dispatchEvent(event);
+    return [event.defaultPrevented, clipboardData.getData('text/plain')];
+  });
+  assert.deepEqual(cut, [true, 'existing clipboard']);
+  assert.equal(await snapshot(), tableDocument);
+  const stopped = await page.locator('#paper').evaluate(root => {
+    const event = new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true });
+    root.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  assert.ok(stopped);
+  assert.equal(await snapshot(), tableDocument);
+  for (const [a, b, key, expected] of [
+    [['表头甲', 0], ['末格乙', 3], 'Backspace', before + after],
+    [['末格乙', 3], ['表头甲', 0], 'Delete', before + after],
+    [['表头甲', 0], ['后段结尾。', 2], 'Backspace', before + '结尾。'],
+    [['前段开始。', 2], ['末格乙', 3], 'Delete', '前段' + after],
+    [['前段开始。', 2], ['后段结尾。', 2], 'Backspace', '前段结尾。'],
+  ]) {
+    await load();
+    await select(a, b);
+    await page.keyboard.press(key);
+    assert.equal(await snapshot(), expected, 'whole table between selection edges');
+    assert.equal(await page.locator('#paper table').count(), 0);
+    await command('undo');
+    assert.equal(await snapshot(), tableDocument);
+  }
+  await load();
+  await page.getByText('数据甲', {exact: true}).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Backspace');
+  assert.equal(await snapshot(), tableDocument.replace('数据甲', '数据'));
+  await command('undo');
+  assert.equal(await snapshot(), tableDocument);
+  await send({type: 'preferences', editor: {copyLine: true}});
+  await page.locator('#paper th').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Control+x');
+  assert.equal(await snapshot(), tableDocument, 'cut-current-line cannot remove a table header');
+  await send({type: 'preferences', editor: {copyLine: false}});
+
+  for (const grid of ['| 首列 | 末列 |\r\n| :--- | ---: |', '|  | B |\r\n| --- | --- |\r\n| C |   |']) {
+    await send({type: 'load', text: before + grid + '\r\n' + after});
+    const cells = page.locator('#paper :is(th,td)');
+    const from = await cells.first().boundingBox(), to = await cells.last().boundingBox();
+    await drag([from.x + 8, from.y + from.height / 2], [to.x + to.width - 8, to.y + to.height / 2]);
+    await page.keyboard.press('Backspace');
+    assert.equal(await snapshot(), before + after, 'hidden alignment row and empty edge cells');
+    await command('undo');
+    assert.equal(await snapshot(), before + grid + '\r\n' + after);
+  }
+  const two = before + table + '\r\n\r\n中段\r\n\r\n' + table.replace('末格乙', '次表末格') + '\r\n' + after;
+  await send({type: 'load', text: two});
+  await select(['数据甲', 1], ['次表末格', 2]);
+  assert.equal(await copiedText(), '据甲\t末格乙\r\n\r\n中段\r\n\r\n表头甲\t表头乙\n数据甲\t次表');
+  await select(['前段开始。', 2], ['次表末格', 2]);
+  await page.keyboard.press('Delete');
+  assert.equal(await snapshot(), two, 'a partial second table protects the entire selection');
+
+  const htmlTable = '<table><tr><th>首列</th><th>次列</th></tr>\r\n' +
+    '<tr><td>首值</td><td>末值</td></tr></table>';
+  const rawHtml = before + htmlTable + '\r\n' + after;
+  await send({type: 'load', text: rawHtml});
+  await select(['首值', 1], ['后段结尾。', 2]);
+  await page.keyboard.press('Backspace');
+  assert.equal(await snapshot(), rawHtml, 'partial raw HTML table selection');
+  await send({type: 'load', text: rawHtml});
+  await select(['末值', 2], ['首列', 0]);
+  await page.keyboard.press('Delete');
+  assert.equal(await snapshot(), before + after, 'standalone raw HTML table');
+  await command('undo');
+  assert.equal(await snapshot(), rawHtml);
+  const sharedHtml = before + htmlTable + '<p>同一块的后文</p>\r\n' + after;
+  await send({type: 'load', text: sharedHtml});
+  await select(['首列', 0], ['末值', 2]);
+  await page.keyboard.press('Backspace');
+  assert.equal(await snapshot(), sharedHtml, 'unmapped table and siblings in one HTML block');
+
+  for (const [text, pos, key] of [['前段开始。', 'End', 'Delete'], ['后段结尾。', 'Home', 'Backspace']]) {
+    await load();
+    await page.getByText(text, {exact: true}).click();
+    await page.keyboard.press(pos);
+    await page.keyboard.press(key);
+    assert.ok((await snapshot()).includes(table));
+    assert.equal(await page.locator('#paper table').count(), 1, 'block boundary keeps the rendered table');
+    assert.equal(await page.locator('#paper table tr').count(), 2);
+    assert.equal(await page.locator('#paper table td').last().evaluate(td => td.querySelector('textarea')?.value ?? td.textContent), '末格乙');
+  }
+  console.log('Passed partial-table deletion guards, whole-table mouse selections in both directions, cell text and undo.');
+}

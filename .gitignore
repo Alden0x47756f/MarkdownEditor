@@ -1,0 +1,11 @@
+/release/
+/desktop/bin/
+/desktop/obj/
+/engine/engine.exe
+/web/node_modules/
+/web/dist/
+__pycache__/
+*.pyc
+/DESIGN-*.md
+/design/logo-candidates/
+/checks/验收记录.md

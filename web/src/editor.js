@@ -1,0 +1,2463 @@
+import { contentEnd, DocumentText, normalize, rawIndex, replacement, textareaEdit } from './model.js';
+import { withBlankLines } from './blank-lines.js';
+import { CaretLines } from './caret-lines.js';
+import { setSidebarInset } from './sidebar.js';
+import { editorOptions, logicalLine, pairedEdit, spacedMarker } from './editor-preferences.js';
+import { markdownOptions, clipboardHtml, updateMarkdownOptions, fenceLanguage } from './markdown-options.js';
+import { enhanceMarkdown } from './markdown-graphics.js';
+import { numberCode, codeTab } from './code-preferences.js';
+import './markdown-preferences.css';
+import { CodeFence, fenceWidth } from './code-fence.js';
+import { pageViewport } from './page-viewport.js';
+import { listRowAt, listEnter, leaveListItem, listIndent, ListRun, formatList } from './lists.js';
+import { afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
+import { joinedSelection, RenderedEdit } from './rendered-edit.js';
+import './lists.css';
+import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
+import { plainHtml } from './html-export.js';
+import themes from './themes.json';
+import { cellRegion, cellSource, hitTable, nextCellRun, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { TableGrid } from './table-grid.js';
+import { TableTools } from './table-tools.js';
+import './style.css';
+import { handleImageAndFileDrops, pastedImageUrl } from './image-transfer.js';
+import { imagePlacement } from './image-placement.js';
+
+const bridge = window.chrome?.webview;
+handleImageAndFileDrops(bridge);
+const send = (type, fields = {}) => bridge?.postMessage({ type, ...fields });
+const paper = document.querySelector('#paper');
+const source = document.querySelector('#source');
+const print = document.querySelector('#print');
+const page = document.querySelector('#page');
+const doc = new DocumentText();
+let sourceMode = false;
+let readOnly = false;
+let taskPage = null;
+let windowSyntax = null;
+let hasEarlierPage = false, hasLaterPage = false;
+let resizeSerial = 0, pendingResize = null;
+let viewport = null;
+let model;
+let context = {};
+let active = null;
+let lastPosition = 0;
+let outlineTimer;
+let lastOutline = '';
+let shortcuts = { 'Ctrl+A': 'selectAll', 'Ctrl+B': 'bold', 'Ctrl+I': 'italic', 'Ctrl+Shift+\x60': 'inlineCode', 'Ctrl+Z': 'undo', 'Ctrl+Y': 'redo' };
+const tableTools = new TableTools(paper, canOperateTable, tableAction);
+
+bridge?.addEventListener('message', ({ data }) => {
+  if (data.type !== 'preferences') return;
+  const size = Number(data.fontSize);
+  for (const node of [page, print]) {
+    if (Number.isInteger(size) && size >= 12 && size <= 32) node.style.setProperty('--custom-text-size', size + 'px');
+    else node.style.removeProperty('--custom-text-size');
+  }
+  fitInput();
+});
+
+function setColors(element, colors) {
+  for (const [name, value] of Object.entries(colors)) element.style.setProperty('--' + name, value);
+}
+
+function applyTheme(id, nightMode) {
+  const name = Object.hasOwn(themes, id) ? id : 'meta';
+  const colors = themes[name][nightMode ? 'dark' : 'light'];
+  const root = document.documentElement;
+  root.dataset.theme = name;
+  root.dataset.night = String(nightMode);
+  root.style.setProperty('--window-paper', colors.paper);
+  setColors(page, colors);
+  if (paper.querySelector('[data-chart]')) enhanceMarkdown(paper);
+  fitInput();
+}
+
+function applyMarkdownSettings(value) {
+  if (!updateMarkdownOptions(value)) return;
+  const editing = !!area() && !readOnly;
+  const start = selectedPosition(), end = selectedPosition(true), scroll = scrollY;
+  styleMarkdown();
+  if (editing) editAt(start, end); else redraw();
+  scrollTo(0, scroll);
+}
+
+function styleMarkdown() {
+  const p = markdownOptions;
+  for (const [root, whitespace] of [[paper, p.editWhitespace], [print, p.printWhitespace]]) {
+    root.dataset.whitespace = whitespace;
+    root.classList.toggle('first-line-indent', p.firstLineIndent);
+    root.classList.toggle('wrap-code', p.codeWrap);
+    root.classList.toggle('number-code', p.codeNumbers);
+    root.style.setProperty('--code-tab', [2,4,8].includes(p.codeIndent) ? p.codeIndent : 4);
+  }
+  paper.classList.toggle('show-explicit-break', p.showBr);
+}
+
+function notifyOutline(data) {
+  const items = data.outline.map(({ level, line, title }) => ({ level, line, title }));
+  const signature = JSON.stringify(items);
+  if (signature === lastOutline) return;
+  lastOutline = signature;
+  send('outline', { items });
+}
+
+function changed() {
+  send('change', { text: doc.text });
+  clearTimeout(outlineTimer);
+  outlineTimer = setTimeout(() => notifyOutline(layout(doc.text, context)), 350);
+}
+
+function section(block, index) {
+  const el = document.createElement('section');
+  el.className = block.blank ? 'block blank-lines' : 'block';
+  if (block.type === 'hr') el.classList.add('rule-block');
+  el.dataset.index = index;
+  el.dataset.sourceLine = block.line;
+  el.innerHTML = block.html();
+  if (markdownOptions.codeNumbers) for (const body of el.querySelectorAll('.code-body')) numberCode(body, body.querySelector('code').textContent);
+  return el;
+}
+
+function redraw() {
+  tableTools.clear();
+  active?.rich?.dispose();
+  active = null;
+  const editableGaps = !readOnly && !sourceMode && !editorOptions.revealMarkupOnFocus;
+  model = layout(doc.text, { ...context, windowSyntax, editableGaps });
+  if (editableGaps && doc.text) model.blocks = withBlankLines(model);
+  notifyOutline(model);
+  source.hidden = !sourceMode;
+  paper.hidden = sourceMode;
+  document.body.classList.toggle('source-mode', sourceMode);
+  if (sourceMode) {
+    paper.replaceChildren();
+    source.value = doc.text;
+    return;
+  }
+  source.value = '';
+  paper.replaceChildren(...model.blocks.map(section));
+  enhanceMarkdown(paper);
+}
+
+function area() { return sourceMode ? source : active?.input; }
+function editingRange() {
+  return sourceMode ? { start: 0, end: doc.text.length } : active;
+}
+function selectedPosition(end = false) {
+  active?.rich?.capture();
+  const range = editingRange();
+  const input = area();
+  if (!input || !range) return lastPosition;
+  const index = end ? input.selectionEnd : input.selectionStart;
+  const region = active?.region ?? active?.fence;
+  return region ? region.sourcePosition(index) : range.start + rawIndex(doc.text.slice(range.start, range.end), index);
+}
+
+function fitInput() {
+  if (!active || active.rich) return;
+  if (active.fence) return;
+  active.input.style.height = '0px';
+  active.input.style.height = (active.input.scrollHeight + 2) + 'px';
+}
+
+function syncInput(event, retainLineEndings = false) {
+  const input = area();
+  const range = editingRange();
+  if (!input || !range) return;
+  const raw = doc.text.slice(range.start, range.end);
+  if (active?.rich) {
+    const delta = textareaEdit(raw, input.value, doc.eol);
+    const next = raw.slice(0, delta.start) + delta.insert + raw.slice(delta.end);
+    replaceRendered(delta.start, delta.end, delta.insert, rawIndex(next, input.selectionStart), rawIndex(next, input.selectionEnd));
+    return;
+  }
+  const region = active?.region ?? active?.fence;
+  if (region && region.value === input.value) return;
+  const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol)) : textareaEdit(raw, input.value, doc.eol);
+  if (!region && retainLineEndings) {
+    const endings = raw.slice(delta.start, delta.end).match(/\r\n|\r|\n/g) || [];
+    let line = 0;
+    delta.insert = delta.insert.replace(/\r\n|\r|\n/g, match => endings[line++] ?? match);
+  }
+  const gap = delta.insert ? active?.pendingGap || '' : '';
+  delta.insert = gap + delta.insert;
+  if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert)) return;
+  if (active) {
+    active.pendingGap = '';
+    active.start += gap.length;
+    active.end += delta.insert.length - (delta.end - delta.start);
+    if (active.fence) {
+      active.sizer.textContent = input.value + '\n';
+      numberCode(active.sizer.parentElement, active.sizer.textContent);
+    }
+    if (active.formula) {
+      const { tagName, dataset } = active.formula;
+      const template = document.createElement('template');
+      template.innerHTML = formulaHtml(input.value, tagName === 'EQN', dataset.equation);
+      active.formula.replaceWith(template.content.firstElementChild);
+      active.formula = input.previousElementSibling;
+    }
+  }
+  fitInput();
+  lastPosition = selectedPosition();
+  changed();
+  if (!sourceMode && /[ \t]$/.test(event?.data ?? '') && !event.isComposing && !active?.fence && !active?.region?.cell) {
+    const typed = input.value.slice(0, input.selectionStart);
+    const marker = active?.listPart ? /^\[[ xX]\][ \t]$/ : /(?:^|\n)(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]$/;
+    if (marker.test(typed) && listRowAt(layout(doc.text, context), lastPosition)) editAt(lastPosition);
+  }
+  if (event?.inputType === 'insertFromPaste') revealPastedCode(input.value);
+}
+source.addEventListener('input', syncInput);
+
+function setCaret(input, raw, rawPos, selectEnd = rawPos) {
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(normalize(raw.slice(0, rawPos)).length, normalize(raw.slice(0, selectEnd)).length);
+}
+
+function addCodeLanguage(pre, fence, body) {
+  const field = document.createElement('input');
+  field.className = 'code-language';
+  field.placeholder = '代码语言';
+  field.setAttribute('aria-label', '代码语言');
+  field.spellcheck = false;
+  const [, leading, value, trailing] = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(fence.info);
+  field.value = value;
+  pre.after(field);
+  field.addEventListener('input', () => {
+    if (active?.fence !== fence) return;
+    // Backticks in the info string terminate a backtick opening fence's validity.
+    if (fence.marker === '\x60') field.value = field.value.replaceAll('\x60', '');
+    const old = fence.info;
+    const info = leading + field.value + trailing;
+    if (info === old) return;
+    const offset = fence.start + fence.header.text.length - old.length;
+    if (doc.replace(offset, offset + old.length, info)) {
+      fence.info = info;
+      fence.header.text = fence.prefix + fence.marker.repeat(fence.width) + info;
+      fence.end += info.length - old.length;
+      active.end = fence.end;
+      changed();
+    }
+  });
+  field.addEventListener('click', e => e.stopPropagation());
+  field.addEventListener('paste', e => e.stopPropagation());
+  field.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+    if (e.key === 'Enter' || e.key === 'Escape') {
+      e.preventDefault();
+      body.focus({ preventScroll: true });
+    } else if ((e.ctrlKey || e.metaKey) && !e.altKey && ['s', 'z', 'y'].includes(e.key.toLowerCase())) {
+      return;
+    }
+    e.stopPropagation();
+  });
+}
+
+function activate(start, end, el, pos, selectionEnd = pos, index = -1, fence = null, region = null) {
+  if (!fence && !region && !el.matches('.list-slot,.cell-edit') && !editorOptions.revealMarkupOnFocus) {
+    activateRendered(start, end, el, pos, selectionEnd, index);
+    return;
+  }
+  const raw = doc.text.slice(start, end);
+  const input = document.createElement('textarea');
+  input.className = 'block-input';
+  input.setAttribute('aria-label', region?.cell ? '编辑单元格' : fence ? '编辑代码' : '编辑当前段落');
+  input.spellcheck = false;
+  input.value = region?.value ?? fence?.value ?? raw;
+  const sizer = fence ? el.querySelector('code') : null;
+  if (sizer) {
+    // Keep the same line boxes and horizontal scroll surface in both modes.
+    sizer.setAttribute('aria-hidden', 'true');
+    input.wrap = markdownOptions.codeWrap ? 'soft' : 'off';
+    sizer.after(input);
+  } else el.replaceChildren(input);
+  el.classList.add('writing');
+  active = { start, end, originalEnd: end, input, index, fence, region, sizer };
+  input.addEventListener('input', syncInput);
+  input.addEventListener('blur', e => {
+    if (e.relatedTarget && !paper.contains(e.relatedTarget) && active?.input === input) {
+      lastPosition = selectedPosition();
+      redraw();
+    }
+  });
+  fitInput();
+  if (fence || region) {
+    if (fence && !fence.indented) addCodeLanguage(el, fence, input);
+    input.focus({ preventScroll: true });
+    input.setSelectionRange((region ?? fence).viewPosition(pos), (region ?? fence).viewPosition(selectionEnd));
+  } else setCaret(input, raw, pos - start, selectionEnd - start);
+}
+
+function activateRendered(start, end, el, pos, selectionEnd, index, mark = null) {
+  const rich = new RenderedEdit(el, doc.text.slice(start, end), (first, last, text, composition) => {
+    if (active?.rich !== rich || readOnly) return;
+    const raw = rich.raw;
+    const a = rawIndex(raw, first), b = rawIndex(raw, last);
+    const eol = raw.slice(a, b).match(/\r\n|\r|\n/)?.[0] || raw.slice(b).match(/\r\n|\r|\n/)?.[0] || doc.eol;
+    const insert = normalize(text).replace(/\n/g, eol);
+    const edit = rich.replacement(a, b, insert);
+    replaceRendered(edit.first, edit.last, edit.insert, edit.caret, edit.caret, composition);
+  }, el === paper);
+  active = { start, end, originalEnd: end, index, input: rich.field, rich };
+  rich.mark = mark;
+  rich.positions(pos - start, selectionEnd - start);
+}
+
+function ruleSeparatorAfter(last, insert) {
+  if (!insert) return '';
+  if (active.ruleEdge) return active.ruleEdge.suffix;
+  // Filling the final blank row above a dashed rule needs a separator. Without
+  // it Markdown would turn the new paragraph and the rule into a Setext heading.
+  if (model.blocks[active.index]?.blank && active.start + last === active.end) {
+    const next = model.blocks[active.index + 1];
+    if (next?.type === 'hr' && /^ {0,3}-{3,}[ \t]*$/.test(doc.text.slice(next.start, next.end))) {
+      const eol = doc.text.slice(active.end, next.start);
+      if (/^(?:\r\n|\r|\n)$/.test(eol) && !/[\r\n]$/.test(insert)) return eol;
+    }
+  }
+  return '';
+}
+
+function replaceRendered(first, last, insert, caret, selectionEnd, forceRender = false) {
+  const { start, end, rich, pendingGap = '' } = active;
+  const gap = insert ? pendingGap : '';
+  const suffix = ruleSeparatorAfter(last, insert);
+  const committed = doc.replace(start + first, start + last, gap + insert + suffix);
+  if (!committed && !forceRender) return;
+  lastPosition = start + gap.length + caret;
+  const nextEnd = end + gap.length + insert.length - (last - first);
+  if (!forceRender && !active.ruleEdge && !gap && !model.blocks[active.index]?.blank
+      && rich.patchText(first, last, insert, doc.text.slice(start, nextEnd))) {
+    active.end = nextEnd;
+    rich.positions(caret, selectionEnd);
+  } else editAt(lastPosition, start + gap.length + selectionEnd);
+  if (committed) changed();
+}
+
+function fencedRegion(pos) {
+  return model.fences.find(t => pos >= model.offsets[t.map[0]] && (
+    pos < (model.offsets[t.map[1]] ?? doc.text.length) ||
+    (pos === doc.text.length && t.map[1] === model.offsets.length)));
+}
+
+function activateCell(cell, pos, end = pos) {
+  const region = cellRegion(model, cell, pos);
+  activate(region.start, region.end, region.slot, pos, end, Number(cell.closest('.block').dataset.index), null, region);
+}
+
+// Restore the edited run before moving to another cell. Walking a clean
+// table keeps the other cells (and the rest of the document) in place.
+function focusTableCell(target, offset = Infinity) {
+  const region = active?.region;
+  if (region?.cell && model.text === doc.text) {
+    if (region.originalText) region.slot.replaceWith(region.originalText);
+    else region.slot.remove();
+    active = null;
+  } else {
+    const line = target.parentElement.dataset.tableLine, column = target.cellIndex;
+    redraw();
+    target = paper.querySelector('tr[data-table-line="' + line + '"]')?.cells[column];
+    if (!target) return;
+  }
+  const field = cellSource(model, target);
+  activateCell(target, field.start + Math.min(offset, field.raw.length));
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function arrowInTable(event, cell) {
+  if (!cell || !event.key.startsWith('Arrow') || event.altKey || event.ctrlKey || event.shiftKey || event.metaKey ||
+      !cell.contains(event.target)) return false;
+  const vertical = event.key === 'ArrowUp' || event.key === 'ArrowDown';
+  const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+  const region = active.region, field = cellSource(model, cell);
+  const caret = selectedPosition();
+  if (!vertical) {
+    const input = active.input;
+    if (input.selectionStart !== input.selectionEnd) return false;
+    if (region) {
+      if (forward ? input.selectionEnd < input.value.length : input.selectionStart > 0) return false;
+      const adjacent = nextCellRun(field, cell, region, forward);
+      if (adjacent != null) {
+        const delta = forward ? active.end - active.originalEnd : 0;
+        focusTableCell(cell, adjacent + delta - field.start);
+        return true;
+      }
+    } else if (caret !== active.start + active.rich.edge(forward)) return false;
+  }
+  const table = cell.closest('table');
+  const row = cell.parentElement.rowIndex, col = cell.cellIndex, step = forward ? 1 : -1;
+  const target = vertical ? table.rows[row + step]?.cells[col] : table.rows[row].cells[col + step];
+  if (target) focusTableCell(target, vertical ? Math.max(0, caret - field.start) : forward ? 0 : Infinity);
+  else if (vertical || (forward ? row === table.rows.length - 1 : row === 0))
+    moveOutsideTable(cell, forward, vertical);
+  return true;
+}
+
+function tableBounds(table) {
+  if (!table.hasAttribute('data-table-end')) {
+    const block = table.parentElement;
+    if (!block?.matches('section.block') || model.blocks[Number(block.dataset.index)]?.type !== 'html_block' ||
+        ![...block.childNodes].every(node => node === table || (node.nodeType === Node.TEXT_NODE && !node.data.trim()))) return null;
+    const { start, end } = logicalBlock(block);
+    const raw = doc.text.slice(start, end);
+    if (!/^\s*<table(?=[\s>])/i.test(raw) || !/<\/table\s*>[ \t]*$/i.test(raw)) return null;
+    return { start, end: end + (/^(?:\r\n|\r|\n)/.exec(doc.text.slice(end, end + 2))?.[0].length || 0) };
+  }
+  const first = Number(table.rows[0]?.dataset.tableLine), last = Number(table.dataset.tableEnd);
+  if (!Number.isInteger(first) || !Number.isInteger(last) || first < 0 || last < first + 2 ||
+      first >= model.offsets.length || last > model.offsets.length) return null;
+  let start = model.offsets[first], end = model.offsets[last] ?? model.text.length;
+  if (active) {
+    const delta = active.end - active.originalEnd;
+    const inside = table.contains(active.rich?.root ?? active.input);
+    if (active.originalEnd <= start && !inside) start += delta;
+    if (active.originalEnd < end || (active.originalEnd === end && inside)) end += delta;
+  }
+  return { start, end };
+}
+
+function canOperateTable(table) {
+  if (!table.hasAttribute('data-table-end')) return false;
+  const bounds = tableBounds(table);
+  return bounds && (!readOnly || (taskPage !== null &&
+    !(hasEarlierPage && bounds.start === 0) && !(hasLaterPage && bounds.end === doc.text.length)));
+}
+
+function tableAction(action, cell, dimensions) {
+  if (!cell.isConnected) return;
+  const table = cell.closest('table');
+  if (!canOperateTable(table)) return;
+  const { start, end } = tableBounds(table);
+  const before = doc.text.slice(start, end);
+  const row = cell.parentElement.rowIndex, col = cell.cellIndex, width = table.rows[0].cells.length;
+  if (action === 'copy') {
+    send('copyTable', { text: before });
+    return;
+  }
+  if (action === 'resize' && !dimensions) {
+    pendingResize = { token: ++resizeSerial, cell };
+    send('resizeTable', { token: resizeSerial, rows: table.rows.length, columns: width });
+    return;
+  }
+  const change = new TableGrid(before, width, doc.eol).apply(action, row, col, dimensions);
+  if (!change || before === change.raw) return;
+  if (readOnly) {
+    send('editPageTable', { taskPage, start, before, after: change.raw });
+    return;
+  }
+  const delta = replacement(before, change.raw);
+  doc.replace(start + delta.start, start + delta.end, delta.insert);
+  lastPosition = start;
+  changed();
+  redraw();
+  const nextTable = change.raw && [...paper.querySelectorAll('table[data-table-end]')].find(t =>
+    model.offsets[Number(t.rows[0].dataset.tableLine)] === start);
+  const next = nextTable && nextTable.rows[change.row]?.cells[change.col];
+  if (next) activateCell(next, hitTable(model, next, null, 0));
+  else paper.focus({ preventScroll: true });
+}
+
+function activateListPart(part, pos, end) {
+  const body = paper.querySelector('[data-list-part="' + part.id + '"]');
+  if (!body) return false;
+  const raw = doc.text.slice(part.start, part.end);
+  const hit = inlineAt(body, raw, pos - part.start);
+  const index = Number(body.closest('.block').dataset.index);
+  if (pos === end && pos === part.end && hit && hit.end < raw.length) {
+    // The visible run ends before closing markup such as ** or a link's URL.
+    // A caret arriving at the source end must type outside that formatting.
+    activateRendered(part.start, part.end, body, pos, end, index);
+    body.setAttribute('aria-label', '编辑列表项');
+    active.listPart = part;
+    return true;
+  }
+  const slot = document.createElement('span');
+  let region = null;
+  if (hit) {
+    region = new ListRun(hit, part.start, doc.text);
+    hit.node.replaceWith(slot);
+  } else {
+    body.append(slot);
+  }
+  slot.className = 'list-slot';
+  activate(region?.start ?? part.end, region ? region.start + region.raw.length : part.end, slot,
+    pos, end, index, null, region);
+  active.listPart = part;
+  if (!hit && part.start === part.item.afterMarker && part.item.afterMarker === part.item.marker + part.item.symbol.length)
+    active.pendingGap = ' ';
+  active.input.setAttribute('aria-label', '编辑列表项');
+  fitInput();
+  return true;
+}
+
+function listMarginPosition(item, x, y) {
+  // A click past the text hits the <li> or its <p>, including in a loose list
+  // with several paragraphs. Use the fragment on the clicked visual line.
+  let nearest = null, distance = Infinity;
+  const rows = document.createTreeWalker(item, NodeFilter.SHOW_ELEMENT, node => {
+    if (node.matches('li,pre,table')) return NodeFilter.FILTER_REJECT;
+    return node.hasAttribute('data-list-part') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+  });
+  for (let body = rows.firstChild(); body; body = rows.nextSibling()) {
+    const boxes = body.getClientRects();
+    for (let line = 0; line < boxes.length; line++) {
+      const box = boxes[line];
+      const dy = Math.max(0, box.top - y, y - box.bottom);
+      if (dy < distance) {
+        nearest = { body, box, line, last: boxes.length - 1 };
+        distance = dy;
+      }
+    }
+    if (distance === 0) break;
+  }
+  if (!nearest) return null;
+  const { body, box, line, last } = nearest;
+  const part = model.lists.parts[Number(body.dataset.listPart)];
+  const after = x >= box.right;
+  if (!(after && line === last) && !(x <= box.left && line === 0) && box.width > 1) {
+    const hit = document.caretRangeFromPoint(Math.max(box.left + .5, Math.min(x, box.right - .5)), (box.top + box.bottom) / 2);
+    if (body.contains(hit?.startContainer ?? null)) {
+      const point = readPosition(hit.startContainer, hit.startOffset);
+      if (point !== null) return point;
+    }
+  }
+  const pos = after ? part.end : part.start;
+  return pos + (active && pos >= active.originalEnd && (after || active.listPart !== part)
+    ? active.end - active.originalEnd : 0);
+}
+
+// A thematic break has no editable glyph. At a document edge, show an empty
+// paragraph and defer its separating newlines until the first actual edit.
+function focusBesideRule(index, direction) {
+  const forward = direction > 0;
+  if (active || model.text !== doc.text) {
+    const section = paper.querySelector('.rule-block[data-index="' + index + '"]');
+    const start = section && logicalBlock(section)?.start;
+    redraw();
+    index = model.blocks.findIndex(block => block.type === 'hr' && block.start === start);
+  }
+  if (model.blocks[index]?.type !== 'hr') return false;
+  while (model.blocks[index + direction]?.type === 'hr') index += direction;
+  const rule = model.blocks[index], neighbor = paper.children[index + direction];
+  if (neighbor) {
+    const walker = hostWalker(neighbor);
+    const host = (forward ? walker.firstChild() : walker.lastChild()) || neighbor;
+    return enterCaretHost(host, forward, false);
+  }
+  return openRuleEdge(index, direction, rule);
+}
+
+function openRuleEdge(index, direction, rule) {
+  const forward = direction > 0;
+  let pos = forward ? rule.end : rule.start;
+  const eol = doc.text.slice(rule.end, rule.end + 2).match(/^(?:\r\n|\r|\n)/)?.[0]
+    || doc.text.slice(Math.max(0, rule.start - 2), rule.start).match(/(?:\r\n|\r|\n)$/)?.[0] || doc.eol;
+  const row = document.createElement('section');
+  row.className = 'block';
+  paper.children[index].insertAdjacentElement(forward ? 'afterend' : 'beforebegin', row);
+  // Reveal-on-focus hides existing blank rows. Use one when available.
+  let suffix = forward ? '' : eol + eol;
+  if (!forward && rule.line > 0) {
+    const prior = doc.text.slice(model.offsets[rule.line - 1], rule.start);
+    const blank = /^([ \t]*)(\r\n|\r|\n)$/.exec(prior);
+    if (blank) { pos -= blank[2].length; suffix = blank[2]; }
+  }
+  if (forward && model.offsets[rule.last] === doc.text.length) pos = doc.text.length;
+  activateRendered(pos, pos, row, pos, pos, -1);
+  active.ruleEdge = { side: direction, ruleEnd: rule.end, suffix };
+  if (forward && pos === rule.end) active.pendingGap = eol;
+  return true;
+}
+
+function editAt(position, selectionEnd = position) {
+  const pos = Math.max(0, Math.min(position, doc.text.length));
+  // A click in a freshly rendered document only needs to attach an editing host.
+  if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus) redraw();
+  if (sourceMode) {
+    setCaret(source, doc.text, pos, selectionEnd);
+    return;
+  }
+  const cell = tableCellAt(model, paper, pos);
+  if (cell && (pos === selectionEnd || tableCellAt(model, paper, selectionEnd - 1) === cell)) {
+    activateCell(cell, pos, selectionEnd);
+    return;
+  }
+  const token = fencedRegion(pos);
+  if (token && (selectionEnd === pos || fencedRegion(selectionEnd - 1) === token)) {
+    const fence = new CodeFence(doc.text, model.offsets, token);
+    const el = paper.querySelector('pre[data-fence="' + token.map[0] + '"]');
+    activate(fence.start, fence.end, el, pos, selectionEnd, Number(el.closest('.block').dataset.index), fence);
+    return;
+  }
+  const part = listRowAt(model, pos);
+  if (part && selectionEnd <= part.end && activateListPart(part, pos, selectionEnd)) return;
+  let index = model.blocks.findIndex(b => b.start <= pos && pos <= b.end);
+  if (index >= 0 && selectionEnd <= model.blocks[index].end) {
+    const b = model.blocks[index];
+    if (b.type === 'hr' && pos === selectionEnd) {
+      focusBesideRule(index, pos === b.start ? -1 : 1);
+      return;
+    }
+    let el = paper.children[index];
+    let start = b.start;
+    let end = b.end;
+    if (!editorOptions.revealMarkupOnFocus) {
+      // Before typing, Markdown still sees one list around an empty paragraph.
+      if (pos === selectionEnd && ['ordered_list_open','bullet_list_open'].includes(b.type)
+          && (pos === 0 || /[\r\n]/.test(doc.text[pos - 1])) && /[\r\n]/.test(doc.text[pos] ?? '')) {
+        const following = model.lists.items.find(item => !item.parent && model.offsets[item.line] > pos);
+        const row = following && el.querySelector('li[data-list-item="' + following.id + '"]');
+        if (row) {
+          const blank = document.createElement('div');
+          blank.className = 'block list-gap';
+          row.before(blank);
+          activateRendered(pos, pos, blank, pos, pos, index);
+          return;
+        }
+      }
+      const formula = el.querySelector(':scope > eqn[data-tex]');
+      const body = formula && displayMathBody(doc.text.slice(start, end));
+      if (body && pos >= start + body.first && selectionEnd <= start + body.last) {
+        activateFormula(formula, start + body.first, start + body.last, index, pos, selectionEnd);
+        return;
+      }
+      activateRendered(start, end, el, pos, selectionEnd, index);
+      return;
+    }
+    for (const paragraph of el.querySelectorAll('[data-edit-lines]')) {
+      const [line, last] = paragraph.dataset.editLines.split(':').map(Number);
+      const from = model.offsets[line];
+      const to = contentEnd(doc.text, from, model.offsets[last]);
+      if (from <= pos && selectionEnd <= to) {
+        activate(from, to, paragraph, pos, selectionEnd, index);
+        return;
+      }
+    }
+    // Nested lists/quotes can share a top-level block with a fenced code editor.
+    // Only expose the contiguous text on this side of the fence.
+    const embedded = [...el.querySelectorAll('pre[data-fence]')];
+    if (embedded.length) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      for (const pre of embedded) {
+        const t = model.fences.find(f => f.map[0] === Number(pre.dataset.fence));
+        const a = model.offsets[t.map[0]];
+        const z = model.offsets[t.map[1]] ?? doc.text.length;
+        if (z <= pos) { start = z; range.setStartAfter(pre.closest('.code-frame')); }
+        else if (a >= pos) {
+          end = a - (doc.text.slice(start, a).match(/(?:\r\n|\r|\n)$/)?.[0].length || 0);
+          range.setEndBefore(pre.closest('.code-frame'));
+          break;
+        }
+      }
+      if (selectionEnd > end || token) {
+        switchSource(true);
+        setCaret(source, doc.text, pos, selectionEnd);
+        return;
+      }
+      range.deleteContents();
+      el = document.createElement('div');
+      range.insertNode(el);
+    }
+    activate(start, end, el, pos, selectionEnd, index);
+  } else if (selectionEnd === pos) {
+    // Blank lines and reference definitions are intentionally absent from rendered HTML.
+    index = model.blocks.findIndex(b => b.start > pos);
+    const prev = index < 0 ? model.blocks.at(-1) : model.blocks[index - 1];
+    const next = model.blocks[index];
+    const el = document.createElement('section');
+    el.className = 'block';
+    paper.insertBefore(el, index < 0 ? null : paper.children[index]);
+    activate(prev?.end ?? 0, next?.start ?? doc.text.length, el, pos);
+  } else {
+    if (!editorOptions.revealMarkupOnFocus) {
+      activateRendered(0, doc.text.length, paper, pos, selectionEnd, -1);
+      return;
+    }
+    switchSource(true);
+    setCaret(source, doc.text, pos, selectionEnd);
+  }
+}
+
+function switchSource(force) {
+  const pos = selectedPosition();
+  sourceMode = force ?? !sourceMode;
+  redraw();
+  send('mode', { source: sourceMode });
+  if (sourceMode) {
+    setCaret(source, doc.text, pos);
+    gotoSourcePosition(pos);
+  } else {
+    paper.focus({ preventScroll: true });
+    scrollBlock(pos);
+  }
+  lastPosition = pos;
+}
+
+function scrollBlock(pos) {
+  const i = model.blocks.findIndex(b => b.end >= pos);
+  if (i >= 0) paper.children[i].scrollIntoView({ block: 'center' });
+}
+
+function gotoSourcePosition(pos) {
+  const caret = normalize(doc.text.slice(0, pos)).length;
+  source.setSelectionRange(caret, caret);
+  source.focus({ preventScroll: true });
+  if (source.scrollHeight <= source.clientHeight) return;
+  // Textareas expose a character selection but no caret geometry. A width-
+  // matched mirror accounts for wrapped lines, CJK text and proportional glyphs.
+  const mirror = document.createElement('div');
+  const style = getComputedStyle(source);
+  Object.assign(mirror.style, { position: 'fixed', visibility: 'hidden', left: '-16000px', top: '0',
+    width: source.clientWidth + 'px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word',
+    font: style.font, tabSize: style.tabSize, padding: style.padding });
+  const marker = document.createElement('span');
+  marker.textContent = '\u200b';
+  mirror.append(source.value.slice(0, caret), marker);
+  document.body.append(mirror);
+  const y = marker.offsetTop;
+  mirror.remove();
+  source.scrollTop = Math.max(0, y - source.clientHeight / 2);
+}
+
+function navigateLine(line) {
+  redraw();
+  const pos = model.offsets[line];
+  if (pos == null) return;
+  lastPosition = pos;
+  if (sourceMode) gotoSourcePosition(pos);
+  else scrollBlock(pos);
+}
+
+function logicalBlock(el) {
+  if (active?.rich?.root === el) return { start: active.start, end: active.end };
+  const index = Number(el.dataset.index);
+  const b = model.blocks[index];
+  if (!b) return null;
+  if (active?.index === index) return { start: b.start, end: b.end + active.end - active.originalEnd };
+  const shift = active && b.start >= active.originalEnd && index !== active.index ? active.end - active.originalEnd : 0;
+  return { start: b.start + shift, end: b.end + shift };
+}
+
+function readPosition(node, offset) {
+  if (!node) return null;
+  if (active?.rich?.root !== paper && active?.rich?.root.contains(node)) {
+    const point = active.rich.offset(node, offset);
+    if (point != null) return active.start + point;
+  }
+  const el = (node.nodeType === 1 ? node : node.parentElement)?.closest('section.block');
+  if (!el || !paper.contains(el)) return null;
+  const block = logicalBlock(el);
+  if (!block) return null;
+  if (el.classList.contains('blank-lines'))
+    return node.nodeType === Node.TEXT_NODE ? block.start + rawIndex(doc.text.slice(block.start, block.end), offset)
+                                           : offset ? block.end : block.start;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const body = element.closest('[data-list-part]');
+  if (body) {
+    const part = model.lists.parts[Number(body.dataset.listPart)];
+    const hit = inlineHit(body, model.text.slice(part.start, part.end), node, offset);
+    const point = part.start + (hit?.position || 0);
+    return point + (active && point >= active.originalEnd ? active.end - active.originalEnd : 0);
+  }
+  const cell = (node.nodeType === 1 ? node : node.parentElement)?.closest('tr[data-table-line] > :is(th,td)');
+  if (cell) {
+    const pos = hitTable(model, cell, node, offset);
+    if (pos != null) return pos + (active && pos >= active.originalEnd ? active.end - active.originalEnd : 0);
+  }
+  const pre = (node.nodeType === 1 ? node : node.parentElement)?.closest('pre[data-fence]');
+  if (pre && !pre.contains(active?.input ?? null)) {
+    const token = model.fences.find(t => t.map[0] === Number(pre.dataset.fence));
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    range.setEnd(node, offset);
+    const shift = active && model.offsets[token.map[0]] >= active.originalEnd ? active.end - active.originalEnd : 0;
+    const region = new CodeFence(model.text, model.offsets, token);
+    return region.sourcePosition(range.toString().length) + shift;
+  }
+  const raw = doc.text.slice(block.start, block.end);
+  const matched = inlineHit(el, raw, node, offset);
+  if (matched) return block.start + matched.position;
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const after = !node.childNodes[offset];
+    const child = node.childNodes[after ? offset - 1 : offset];
+    if (child) {
+      const hit = inlineHit(el, raw, child, after ? child.length : 0);
+      if (hit) return block.start + hit.position;
+      const span = inlineSpan(el, raw, child);
+      if (span) return block.start + (after ? span.last : span.first);
+    }
+  }
+  const part = node.textContent || '';
+  const found = raw.indexOf(part);
+  if (node.nodeType === Node.TEXT_NODE && found >= 0) return block.start + found + offset;
+  return block.start;
+}
+
+function documentSelectionEdge(node, offset, last) {
+  if (node === paper) {
+    const block = paper.childNodes[offset - Number(last)];
+    const position = block && logicalBlock(block)?.[last ? 'end' : 'start'];
+    return { position: position ?? (offset ? doc.text.length : 0), root: paper, node: null };
+  }
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    let child = node.childNodes[last ? offset - 1 : offset];
+    while (child?.nodeType === Node.ELEMENT_NODE && child.childNodes.length) {
+      child = last ? child.lastChild : child.firstChild;
+    }
+    if (child?.nodeType === Node.TEXT_NODE) { node = child; offset = last ? child.length : 0; }
+  }
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const block = element.closest('section.block');
+  if (!block || element.closest('input,textarea,.table-tools,.table-actions')) return null;
+  const position = readPosition(node, offset);
+  if (position == null) return null;
+  const list = element.closest('[data-list-part]');
+  const cell = element.closest('tr[data-table-line] > :is(th,td)');
+  const root = list || cell || block;
+  let raw;
+  if (root === active?.rich?.root) raw = active.rich.raw;
+  else if (list) {
+    const part = model.lists.parts[Number(list.dataset.listPart)];
+    raw = model.text.slice(part.start, part.end);
+  } else if (cell) raw = cellSource(model, cell).raw;
+  else {
+    const bounds = logicalBlock(block);
+    raw = doc.text.slice(bounds.start, bounds.end);
+  }
+  const hit = inlineHit(root, raw, node, offset);
+  return { position, node: hit ? node : null, root, raw, base: position - (hit?.position ?? 0) };
+}
+
+function tableSelectionPlan() {
+  const selection = window.getSelection();
+  if (sourceMode || readOnly || selection.isCollapsed || !selection.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!paper.contains(range.commonAncestorContainer)) return null;
+  if (active?.rich?.root === paper && range.startContainer === paper && range.startOffset === 0 &&
+      range.endContainer === paper && range.endOffset === paper.childNodes.length) return null;
+  const edges = tableSelection(range);
+  if (!edges || edges.blocked) return edges;
+  const edge = (table, last) => {
+    if (!table) return last ? documentSelectionEdge(range.endContainer, range.endOffset, true)
+                            : documentSelectionEdge(range.startContainer, range.startOffset, false);
+    const bounds = tableBounds(table);
+    return bounds && { position: last ? bounds.end : bounds.start, node: null };
+  };
+  const left = edge(edges.start, false), right = edge(edges.end, true);
+  return !left || !right || left.position >= right.position ? { blocked: true } : { left, right };
+}
+
+function replaceTableSelection(plan, text) {
+  if (plan.blocked) return;
+  const { left, right } = plan;
+  if (/[\r\n]/.test(text)) {
+    const eol = doc.text.slice(left.position, right.position).match(/\r\n|\r|\n/)?.[0] || doc.eol;
+    text = normalize(text).replace(/\n/g, eol);
+  }
+  const edit = joinedSelection(left, right, text);
+  if (doc.replace(edit.first, edit.last, edit.insert)) {
+    editAt(edit.caret);
+    changed();
+  }
+}
+
+function eraseDocumentSelection() {
+  const selection = window.getSelection();
+  if (sourceMode || readOnly || !selection.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  if (range.collapsed || !paper.contains(range.commonAncestorContainer)) return false;
+  const plan = tableSelectionPlan();
+  if (plan) {
+    replaceTableSelection(plan, '');
+    return true;
+  }
+  // A browser selection can span several hosts while focus remains in an
+  // unrelated list item. Read both ends before changing focus or redrawing.
+  if (active?.rich?.root.contains(range.commonAncestorContainer)) {
+    active.rich.capture();
+    const field = active.input;
+    if (field.selectionStart < field.selectionEnd) {
+      active.rich.onEdit(field.selectionStart, field.selectionEnd, '', false);
+      return true;
+    }
+  }
+  const left = documentSelectionEdge(range.startContainer, range.startOffset, false);
+  const right = documentSelectionEdge(range.endContainer, range.endOffset, true);
+  if (!left || !right || left.position >= right.position) return false;
+  const edit = joinedSelection(left, right, '');
+  if (doc.replace(edit.first, edit.last, edit.insert)) {
+    editAt(edit.caret);
+    changed();
+  }
+  return true;
+}
+
+function openLink(url) {
+  if (url.startsWith('#')) {
+    let id = url.slice(1);
+    try { id = decodeURIComponent(id); } catch { /* Keep literal anchor. */ }
+    const heading = model.outline.find(h => h.id === id || h.title === id);
+    if (heading) navigateLine(heading.line);
+    return;
+  }
+  send('link', { url });
+}
+
+function syncLinkCursor(event) {
+  paper.classList.toggle('ctrl-links', event.ctrlKey);
+}
+window.addEventListener('keydown', syncLinkCursor, true);
+window.addEventListener('keyup', syncLinkCursor, true);
+paper.addEventListener('pointerover', syncLinkCursor);
+window.addEventListener('blur', () => paper.classList.remove('ctrl-links'));
+
+let linkPress;
+paper.addEventListener('mousedown', e => {
+  linkPress = e.button === 0 && e.target.closest('a[href]') ? { x: e.clientX, y: e.clientY } : null;
+  if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
+});
+paper.addEventListener('auxclick', e => {
+  if (e.button === 1 && e.target.closest('a[href]')) e.preventDefault();
+});
+
+function toggleTask(check) {
+  if (readOnly && taskPage === null) return;
+  const item = model.lists.items[Number(check.closest('li').dataset.listItem)];
+  if (!item || item.task === null) return;
+  const mark = item.afterMarker + 1;
+  const pos = mark + (active && mark >= active.originalEnd ? active.end - active.originalEnd : 0);
+  const expected = doc.text[pos];
+  if (!/^[ xX]$/.test(expected)) return;
+  if (!doc.replace(pos, pos + 1, expected === ' ' ? 'x' : ' ')) return;
+  lastPosition = pos;
+  redraw();
+  paper.querySelector('li[data-list-item="' + item.id + '"] .check')?.focus({ preventScroll: true });
+  if (readOnly) send('togglePageTask', { taskPage, offset: pos, expected });
+  else changed();
+}
+
+// Keep the containing heading, quote, list or cell rendered while exposing
+// only the author's original delimiters at the point they clicked.
+const editableMarks = 'strong,b,em,i,u,s,del,mark,sub,sup,code';
+function revealInlineMark(target, point) {
+  let mark = target.closest(editableMarks);
+  if (!mark || editorOptions.revealMarkupOnFocus || mark.closest('pre,.toc,.metadata,.graphic-preview,eq,eqn')) return false;
+  let block = mark.closest('section.block');
+  if (!block) return false;
+  let cell = mark.closest('tr[data-table-line] > :is(td,th)');
+  let item = mark.closest('[data-list-part]');
+  let part = item && model.lists.parts[Number(item.dataset.listPart)];
+  const text = mark.contains(point?.startContainer) && point.startContainer.nodeType === Node.TEXT_NODE
+    ? point.startContainer : document.createTreeWalker(mark, NodeFilter.SHOW_TEXT).nextNode();
+  const position = text && readPosition(text, text === point?.startContainer ? point.startOffset : 0);
+  if (position == null) return false;
+  const refresh = !!active;
+  if (refresh) {
+    // Revealing a mark replaces its rendered element. After restoring that
+    // element, only the source offset still identifies the clicked glyph.
+    redraw();
+    const index = model.blocks.findIndex(b => b.start <= position && position <= b.end);
+    block = paper.children[index];
+    if (!block) { editAt(position); return true; }
+    if (cell) cell = tableCellAt(model, paper, position);
+    if (item) {
+      part = listRowAt(model, position);
+      item = part && block.querySelector('[data-list-part="' + part.id + '"]');
+    }
+  }
+  const index = Number(block.dataset.index);
+  const field = cell && cellSource(model, cell);
+  const root = cell || item || block;
+  const start = field?.start ?? part?.start ?? model.blocks[index].start;
+  const end = field ? start + field.raw.length : part?.end ?? model.blocks[index].end;
+  const raw = doc.text.slice(start, end);
+  if (refresh) {
+    mark = inlineAt(root, raw, position - start)?.node.parentElement.closest(editableMarks);
+  }
+  while (mark?.parentElement.matches(editableMarks)) mark = mark.parentElement;
+  const span = mark && root.contains(mark) && inlineSpan(root, raw, mark);
+  if (!span || span.last <= span.first || span.first === span.inner) {
+    editAt(position);
+    return true;
+  }
+  const source = document.createElement('span');
+  source.className = 'inline-mark-source';
+  source.dataset.sourceStart = span.first;
+  source.textContent = normalize(raw.slice(span.first, span.last));
+  mark.replaceWith(source);
+  resetInlineMap(root);
+  const pos = Math.max(start + span.first, Math.min(position, start + span.last));
+  activateRendered(start, end, root, pos, pos, index, source);
+  active.listPart = part;
+  active.markCell = cell;
+  return true;
+}
+
+// Exclude delimiter lines from the editable body. An empty block still has a
+// real, zero-length insertion range between its opening and closing lines.
+function displayMathBody(raw) {
+  const open = /^[ \t]*(\$\$|\\\[)/.exec(raw);
+  if (!open) return null;
+  const closer = open[1] === '$$' ? '$$' : '\\]';
+  const close = raw.lastIndexOf(closer);
+  if (close < open[0].length) return null;
+  const inside = raw.slice(open[0].length, close);
+  const first = open[0].length + (/^(?:\r\n|\r|\n)/.exec(inside)?.[0].length || 0);
+  const last = close - (/(?:\r\n|\r|\n)$/.exec(inside)?.[0].length || 0);
+  return { first, last: Math.max(first, last) };
+}
+
+function activateFormula(formula, start, end, index, caret = end, selected = caret) {
+  const input = document.createElement('textarea');
+  input.className = 'formula-input';
+  input.setAttribute('aria-label', '编辑公式');
+  const raw = doc.text.slice(start, end);
+  input.value = normalize(raw);
+  input.spellcheck = false;
+  formula.after(input);
+  active = { start, end, originalEnd: end, index, input, formula };
+  input.addEventListener('input', syncInput);
+  setCaret(input, raw, Math.max(0, caret - start), Math.max(0, selected - start));
+  fitInput();
+}
+
+function editInlineObject(object) {
+  if (editorOptions.revealMarkupOnFocus || object.closest('li,table,.metadata,.code-frame')) return false;
+  if (active?.formula === object) { active.input.focus(); return true; }
+  const el = object.closest('section.block');
+  const block = el && logicalBlock(el);
+  if (!block) return false;
+  const raw = doc.text.slice(block.start, block.end);
+  if (object.tagName === 'EQN' && object.parentElement === el) {
+    const body = displayMathBody(raw);
+    if (body) {
+      const index = Number(el.dataset.index);
+      redraw();
+      activateFormula(paper.children[index].querySelector('eqn'), block.start + body.first, block.start + body.last, index);
+      return true;
+    }
+  }
+  const span = inlineSpan(el, raw, object);
+  if (!span?.atom || span.last <= span.first) return false;
+  const start = block.start + span.first, end = block.start + span.last;
+  const index = Number(el.dataset.index);
+  const ordinal = [...el.querySelectorAll(object.tagName)].indexOf(object);
+  if (object.matches('img')) {
+    editAt(start, end);
+    if (active?.rich) {
+      const image = active.rich.root.querySelectorAll('img')[ordinal];
+      const range = document.createRange();
+      range.selectNode(image);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      active.rich.remember(range);
+    }
+    return true;
+  }
+  const tex = object.dataset.tex;
+  const original = doc.text.slice(start, end);
+  const offset = tex && normalize(original).indexOf(tex);
+  if (typeof offset !== 'number' || offset < 0) return false;
+  const first = start + rawIndex(original, offset), last = start + rawIndex(original, offset + tex.length);
+  redraw();
+  const formula = paper.children[index].querySelectorAll(object.tagName)[ordinal];
+  activateFormula(formula, first, last, index);
+  return true;
+}
+
+paper.addEventListener('click', e => {
+  const target = e.target;
+  const nestedRule = target.closest('hr[data-rule-line]');
+  if (nestedRule && !readOnly && getSelection().isCollapsed) {
+    const rect = nestedRule.getBoundingClientRect();
+    const forward = e.clientY >= (rect.top + rect.bottom) / 2;
+    enterCaretHost(nestedRule, forward, false);
+    return;
+  }
+  const link = target.closest('a[href]');
+  if (link) {
+    e.preventDefault();
+    const keyboard = e.detail === 0 && document.activeElement === link && !link.isContentEditable;
+    if (e.button === 0 && (e.ctrlKey || keyboard || link.closest('nav.toc'))) {
+      const dragged = linkPress && Math.hypot(e.clientX - linkPress.x, e.clientY - linkPress.y) > 4;
+      if (keyboard || !dragged) openLink(link.getAttribute('href'));
+      return;
+    }
+  }
+  if (target === active?.input) return;
+  const check = target.closest('.check[role="checkbox"]');
+  if (check) { toggleTask(check); return; }
+  if (readOnly) return;
+  // Chromium can select the image node on mouse-up before click is delivered.
+  const object = target.closest('eq[data-tex],eqn[data-tex],img');
+  if (object && editInlineObject(object)) return;
+  if (target.closest('summary') || !window.getSelection().isCollapsed) return;
+  const rule = target.closest('.rule-block');
+  if (rule) {
+    const line = rule.querySelector('hr').getBoundingClientRect();
+    focusBesideRule(Number(rule.dataset.index), e.clientY < (line.top + line.bottom) / 2 ? -1 : 1);
+    return;
+  }
+  if (target.closest('.inline-mark-source') && active?.rich?.mark) { active.rich.capture(); return; }
+  const hit = document.caretRangeFromPoint(e.clientX, e.clientY);
+  if (revealInlineMark(target, hit)) return;
+  // Raw HTML lists do not have Markdown marker positions to edit.
+  if (target.closest('li:not([data-list-item])')) return;
+  const cell = target.closest('tr[data-table-line] > :is(th,td)');
+  if (cell) {
+    const point = document.caretRangeFromPoint(e.clientX, e.clientY);
+    const pos = hitTable(model, cell, point?.startContainer, point?.startOffset);
+    const tableIndex = [...paper.querySelectorAll('table')].indexOf(cell.closest('table'));
+    const rowIndex = cell.parentElement.rowIndex, column = cell.cellIndex;
+    const shift = active && pos >= active.originalEnd ? active.end - active.originalEnd : 0;
+    redraw();
+    const next = paper.querySelectorAll('table')[tableIndex]?.rows[rowIndex]?.cells[column];
+    if (next) activateCell(next, pos + shift);
+    return;
+  }
+  // HTML-authored tables have no GFM source map. Keep their rendered layout on click.
+  if (target.closest('table')) return;
+  if (active?.rich?.root !== paper && active?.rich?.root.contains(target) && !target.closest('pre[data-fence],li[data-list-item],.graphic-preview')) {
+    if (active.rich.mark) {
+      const pos = readPosition(hit?.startContainer, hit?.startOffset) ?? selectedPosition();
+      editAt(pos);
+      return;
+    }
+    active.rich.capture();
+    return;
+  }
+  const blockEl = target.closest('section.block');
+  const block = blockEl && logicalBlock(blockEl);
+  if (block) {
+    const graphic = target.closest('.graphic-preview');
+    if (graphic) {
+      const pre = graphic.parentElement.querySelector('pre[data-fence]');
+      const token = model.fences.find(f => f.map[0] === Number(pre.dataset.fence));
+      const pos = model.offsets[token.map[0] + 1] ?? block.start;
+      editAt(pos + (active && pos >= active.originalEnd ? active.end - active.originalEnd : 0));
+      return;
+    }
+    const caret = document.caretRangeFromPoint(e.clientX, e.clientY);
+    const pre = target.closest('pre[data-fence]');
+    if (pre) {
+      const left = pre.scrollLeft;
+      const token = model.fences.find(t => t.map[0] === Number(pre.dataset.fence));
+      const from = model.offsets[token.map[0]];
+      const shift = active && from >= active.originalEnd ? active.end - active.originalEnd : 0;
+      const pos = pre.contains(caret?.startContainer) ? readPosition(caret.startContainer, caret.startOffset) : null;
+      editAt(pos ?? from + shift);
+      if (active?.fence) active.input.closest('pre').scrollLeft = left;
+      return;
+    }
+    const listItem = target.closest('li[data-list-item]');
+    if (listItem && !target.closest('[data-list-part],pre[data-fence]')) {
+      const point = listMarginPosition(listItem, e.clientX, e.clientY);
+      if (point !== null) editAt(point);
+    } else editAt(readPosition(caret?.startContainer, caret?.startOffset) ?? block.start);
+  } else if (active) {
+    lastPosition = selectedPosition();
+    redraw();
+  } else editAt(doc.text.length);
+});
+document.querySelector('#page').addEventListener('click', e => {
+  if (e.target.id !== 'page') return;
+  const right = paper.getBoundingClientRect().right;
+  if (!readOnly && !sourceMode && e.clientX >= right && window.getSelection().isCollapsed) {
+    const edge = document.elementFromPoint(right - 1, e.clientY);
+    const item = edge?.closest('li[data-list-item]');
+    if (item && !edge.closest('table,pre')) {
+      const point = listMarginPosition(item, e.clientX, e.clientY);
+      if (point !== null) { editAt(point); return; }
+    }
+  }
+  if (active) {
+    lastPosition = selectedPosition();
+    redraw();
+  }
+});
+
+document.addEventListener('keyup', event => {
+  const rich = active?.rich;
+  if (!rich?.mark || event.isComposing || !['Home','End','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
+  const selection = window.getSelection();
+  if (selection.isCollapsed && rich.root.contains(selection.anchorNode) && !rich.mark.contains(selection.anchorNode))
+    editAt(selectedPosition());
+});
+
+function ensureInput() {
+  if (active?.rich) {
+    const selection = window.getSelection();
+    if (selection.isCollapsed || active.rich.root.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      active.rich.capture();
+      return active.input;
+    }
+  }
+  if (area() === document.activeElement) return area();
+  const selection = window.getSelection();
+  if (!sourceMode && !selection.isCollapsed && selection.rangeCount) {
+    const range = selection.getRangeAt(0);
+    const start = readPosition(range.startContainer, range.startOffset);
+    const end = readPosition(range.endContainer, range.endOffset);
+    if (start != null && end != null) editAt(start, end);
+  }
+  if (!area()) editAt(lastPosition);
+  (active?.rich?.root ?? area()).focus({ preventScroll: true });
+  return area();
+}
+
+function insertText(value, selectFrom, selectTo) {
+  if (readOnly) return;
+  const input = ensureInput();
+  const start = input.selectionStart;
+  const text = normalize(value);
+  input.setRangeText(text, start, input.selectionEnd, 'end');
+  if (selectFrom != null) input.setSelectionRange(start + selectFrom, start + (selectTo ?? selectFrom));
+  syncInput();
+  revealPastedCode(text);
+}
+
+function typeSelection(text) {
+  const plan = tableSelectionPlan();
+  if (plan) { replaceTableSelection(plan, text); return; }
+  const field = ensureInput();
+  if (active?.rich) active.rich.onEdit(field.selectionStart, field.selectionEnd, text, false);
+  else insertText(text);
+}
+
+let nextContextSession = 0, contextSession = 0;
+function dismissDocumentMenu() {
+  if (contextSession) {
+    send('dismissContext', { session: contextSession });
+    contextSession = 0;
+  }
+}
+window.addEventListener('pointerdown', dismissDocumentMenu, true);
+window.addEventListener('wheel', dismissDocumentMenu, { capture: true, passive: true });
+document.addEventListener('contextmenu', event => {
+  if (!event.target.closest('#page') || event.target.closest('.table-tools,.table-actions')) return;
+  event.preventDefault();
+  const input = event.target.closest('textarea,input');
+  const selection = window.getSelection();
+  const keyboard = !event.button && !event.clientX && !event.clientY;
+  let x = event.clientX, y = event.clientY;
+  if (keyboard) {
+    const rect = selection.rangeCount && !input ? selection.getRangeAt(0).getBoundingClientRect()
+      : event.target.getBoundingClientRect();
+    x = rect.left + 4;
+    y = rect.bottom;
+  }
+  if (!keyboard && !input && !readOnly) {
+    const insideSelection = selection.rangeCount && !selection.isCollapsed &&
+      [...selection.getRangeAt(0).getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom);
+    if (!insideSelection) {
+      const caret = document.caretRangeFromPoint(x, y);
+      const position = caret && readPosition(caret.startContainer, caret.startOffset);
+      if (position != null) editAt(position);
+    }
+  }
+  const field = input || area();
+  const selected = !window.getSelection().isCollapsed || !!(field && field.selectionEnd > field.selectionStart);
+  contextSession = ++nextContextSession;
+  send('contextMenu', { x, y, selection: selected, session: contextSession });
+});
+
+function revealPastedCode(text) {
+  if (!sourceMode && !active?.fence && !active?.region?.cell && text.includes('\n') && /(?:^|\n)[^\n]*?(?:\x60{3,}|~{3,})/.test(text))
+    editAt(selectedPosition(), selectedPosition(true));
+}
+
+function enterTypedFence() {
+  const input = active?.input;
+  if (!input || active.fence || input.selectionStart !== input.selectionEnd) return false;
+  const pos = selectedPosition();
+  if (pos !== doc.text.length && !/[\r\n]/.test(doc.text[pos])) return false;
+  const line = input.value.slice(0, input.selectionStart).split('\n').at(-1);
+  if (!/(?:\x60{3,}|~{3,})/.test(line)) return false;
+  const parsed = layout(doc.text, context);
+  const token = parsed.fences.find(t => t.type === 'fence' && parsed.offsets[t.map[0]] <= pos &&
+    pos < (parsed.offsets[t.map[0] + 1] ?? doc.text.length + 1));
+  if (!token) return false;
+  const fence = new CodeFence(doc.text, parsed.offsets, token);
+  const eol = fence.header.eol || doc.eol;
+  const firstLine = (token.info.trim() ? '' : fenceLanguage('typed')) + eol + fence.continuation;
+  const close = fence.footer ? '' : eol + fence.continuation + token.markup;
+  doc.replace(pos, pos, firstLine + close);
+  editAt(pos + firstLine.length);
+  changed();
+  return true;
+}
+
+function applyIndent(input, outdent, wholeLines = false, width) {
+  const edit = codeTab(input, outdent, wholeLines, width);
+  input.setRangeText(edit.text, edit.start, edit.end);
+  input.setSelectionRange(edit.caret, edit.selection);
+  syncInput(undefined, true);
+}
+
+function sourceCodeKey(e, wholeLines = false) {
+  if (!sourceMode || e.ctrlKey || e.altKey || e.metaKey ||
+      (e.key !== 'Tab' && e.key !== 'Enter') || (e.shiftKey && (e.key !== 'Tab' || (!wholeLines && !markdownOptions.codeOutdent)))) return false;
+  const language = fenceLanguage('typed');
+  const start = selectedPosition(), end = selectedPosition(true);
+  if (e.key === 'Enter' && (!language || start !== end || !/(?:\x60{3,}|~{3,})[ \t]*$/.test(source.value.slice(
+    source.value.lastIndexOf('\n', Math.max(0, source.selectionStart - 1)) + 1, source.selectionStart)))) return false;
+  const parsed = layout(doc.text, context);
+  const token = parsed.fences.find(t => start >= parsed.offsets[t.map[0]] && end <= (parsed.offsets[t.map[1]] ?? doc.text.length));
+  if (!token) return false;
+  const fence = new CodeFence(doc.text, parsed.offsets, token);
+  if (e.key === 'Enter') {
+    if (fence.indented || token.info.trim() || start !== fence.start + fence.header.text.length) return false;
+    insertText(language + '\n');
+    return true;
+  }
+  if (start < fence.sourcePosition(0) || end > fence.sourcePosition(fence.value.length)) return false;
+  applyIndent(source, e.shiftKey, wholeLines);
+  return true;
+}
+
+const inlineDelimiters = {
+  bold: ['**', '**'], italic: ['*', '*'], underline: ['<u>', '</u>'], strike: ['~~', '~~'],
+  inlineCode: ['\x60', '\x60'], mathInline: ['$', '$'], link: ['[', ']()']
+};
+
+function formatInline(id) {
+  const selection = window.getSelection();
+  const range = !sourceMode && selection.rangeCount ? selection.getRangeAt(0) : null;
+  const field = area();
+  const native = field && document.activeElement === field && field.selectionEnd > field.selectionStart;
+  let first, last, input;
+  if (!native && range && !range.collapsed && paper.contains(range.commonAncestorContainer)) {
+    first = documentSelectionEdge(range.startContainer, range.startOffset, false)?.position;
+    last = documentSelectionEdge(range.endContainer, range.endOffset, true)?.position;
+    if (first == null || last == null || first >= last) return;
+  } else {
+    const editor = ensureInput();
+    if (sourceMode || !active?.rich) {
+      input = editor;
+      first = input.selectionStart;
+      last = input.selectionEnd;
+    } else {
+      first = selectedPosition();
+      last = selectedPosition(true);
+    }
+  }
+  let text = (input ? input.value : doc.text).slice(first, last);
+  // Keep boundary spaces outside new delimiters for portable Markdown.
+  if (text.trim() && id !== 'link') {
+    first += text.length - text.trimStart().length;
+    last -= text.length - text.trimEnd().length;
+    text = text.trim();
+  }
+  let [open, close] = inlineDelimiters[id];
+  if (id === 'inlineCode') {
+    let width = 1;
+    for (const run of text.matchAll(/\x60+/g)) width = Math.max(width, run[0].length + 1);
+    const delimiter = '\x60'.repeat(width);
+    const pad = /^\x60|\x60$/.test(text) ? ' ' : '';
+    open = delimiter + pad;
+    close = pad + delimiter;
+  } else if (id === 'link') {
+    text = text.replace(/[\\[\]]/g, '\\$&');
+  }
+  const replacement = open + text + close;
+  const caret = open.length + (id === 'link' && text ? text.length + 2 : 0);
+  const selectionEnd = caret + (id === 'link' ? 0 : text.length);
+  if (input) {
+    input.setRangeText(replacement, first, last, 'end');
+    input.setSelectionRange(first + caret, first + selectionEnd);
+    syncInput();
+    return;
+  }
+  const gap = active?.pendingGap || '';
+  doc.replace(first, last, gap + replacement);
+  editAt(first + gap.length + caret, first + gap.length + selectionEnd);
+  changed();
+}
+
+function applyListEdit(edit) {
+  if (!edit) return;
+  const committed = doc.replace(edit.start, edit.end, edit.insert);
+  editAt(edit.caret, edit.selectionEnd ?? edit.caret);
+  if (committed) changed();
+}
+
+function setListKind(id) {
+  const reading = !sourceMode;
+  ensureInput();
+  const options = { ...editorOptions, bulletMarker: markdownOptions.bulletMarker, ones: markdownOptions.orderedStyle === 'one' };
+  const marker = i => spacedMarker(id === 'orderedList' ? (options.ones ? 1 : i + 1) + '.' : options.bulletMarker)
+    + (id === 'taskList' ? '[ ] ' : '');
+  if (active?.fence || active?.region?.cell) {
+    prefixLines(marker);
+    return;
+  }
+  if (active?.pendingGap || active?.ruleEdge) {
+    insertText(marker(0));
+    editAt(selectedPosition());
+    return;
+  }
+  const parsed = layout(doc.text, context);
+  const result = formatList(parsed, id, selectedPosition(), selectedPosition(true), options);
+  if (reading && result) result.caret = result.selectionEnd;
+  if (reading && sourceMode) { sourceMode = false; send('mode', { source: false }); }
+  applyListEdit(result);
+}
+
+function handleListKey(event) {
+  const key = event.key;
+  if (!['Enter','Backspace','Tab'].includes(key) ||
+      event.altKey || ((event.ctrlKey || event.metaKey) && (key !== 'Enter' || event.shiftKey))) return false;
+  const input = area();
+  if (!input || (input !== document.activeElement && !(active?.listPart && active.rich?.root.contains(document.activeElement)))
+      || active?.fence || active?.region?.cell || active?.markCell) return false;
+  const start = selectedPosition(), end = selectedPosition(true);
+  if (!active?.listPart) {
+    const beginning = input.selectionStart ? input.value.lastIndexOf('\n', input.selectionStart - 1) + 1 : 0;
+    if (!/^(?:[ \t>]|[-+*]|\d)/.test(input.value.slice(beginning))) return false;
+  }
+  const parsed = layout(doc.text, context);
+  const part = listRowAt(parsed, start);
+  if (!part || end > part.end || (sourceMode && start < part.item.bodyStart)) return false;
+  const marks = [];
+  if (active?.listPart) {
+    for (let el = input.parentElement; el && !el.hasAttribute('data-list-part'); el = el.parentElement) {
+      if (el.dataset.listMark) marks.push(el.dataset.listMark);
+    }
+  }
+  const ones = markdownOptions.orderedStyle === 'one';
+  if (key === 'Backspace') {
+    if (start !== end || event.shiftKey) return false;
+    const body = input.closest('[data-list-part]');
+    let atMarker = start === part.item.bodyStart;
+    if (!atMarker && body && part.start === part.item.bodyStart && input.selectionStart === 0) {
+      const prior = document.createRange();
+      prior.selectNodeContents(body);
+      prior.setEndBefore(input);
+      atMarker = prior.toString().length === 0;
+    }
+    if (!atMarker) return false;
+    const eol = parsed.text.slice(part.item.lineEnd).match(/^(?:\r\n|\r|\n)/)?.[0] || doc.eol;
+    applyListEdit(leaveListItem(parsed, part.item, start, eol, { ...editorOptions, ones }));
+    return true;
+  }
+  const mode = event.ctrlKey || event.metaKey ? 'paragraph' : event.shiftKey ? 'line' : 'item';
+  const edit = key === 'Tab' ? listIndent(parsed, part.item, event.shiftKey, start, end, editorOptions.indent, ones)
+    : listEnter(parsed, part, start, end, doc.eol, mode, marks, { ...editorOptions, ones });
+  applyListEdit(edit);
+  return true;
+}
+
+function indentSelection(outdent) {
+  const input = ensureInput();
+  if (active?.region?.cell) return;
+  const tab = { key: 'Tab', shiftKey: outdent };
+  if (active?.fence) applyIndent(input, outdent, true);
+  else if (!sourceCodeKey(tab, true) && !handleListKey(tab)) {
+    applyIndent(input, outdent, true, [2,3,4].includes(editorOptions.indent) ? editorOptions.indent : 2);
+  }
+}
+
+function prefixLines(prefix, strip = /^$/) {
+  const input = ensureInput();
+  const start = input.selectionStart ? input.value.lastIndexOf('\n', input.selectionStart - 1) + 1 : 0;
+  let end = input.value.indexOf('\n', input.selectionEnd);
+  if (end < 0) end = input.value.length;
+  const old = input.value.slice(start, end);
+  input.setSelectionRange(start, end);
+  const styled = old.split('\n').map((line, i) =>
+    (typeof prefix === 'function' ? prefix(i) : prefix) + line.replace(strip, '')).join('\n');
+  insertText(styled);
+}
+
+function formatHeading(level, direction = 0) {
+  ensureInput();
+  const text = doc.text;
+  function step(current) {
+    if (!direction) return level;
+    if (direction < 0) return Math.max(1, current - 1);
+    return current > 0 && current < 6 ? current + 1 : 0;
+  }
+  const useSetext = value => value > 0 && value <= 2 && markdownOptions.headingStyle === 'setext';
+  const prefix = value => value ? '#'.repeat(value) + ' ' : '';
+  if (active?.pendingGap || active?.ruleEdge) {
+    const next = step(0);
+    insertText(useSetext(next) ? '\n' + (next === 1 ? '===' : '---') : prefix(next), useSetext(next) ? 0 : prefix(next).length);
+    return;
+  }
+  if (active?.fence || active?.region?.cell) {
+    if (!direction) prefixLines(prefix(level), /^ {0,3}#{1,6}(?:[ \t]+|$)/);
+    return;
+  }
+  let [start] = logicalLine(text, selectedPosition());
+  const selectedEnd = selectedPosition(true);
+  let [, end] = logicalLine(text, selectedEnd > selectedPosition() ? selectedEnd - 1 : selectedEnd);
+  const parsed = layout(text, context);
+  const skip = new Set();
+  for (const h of parsed.outline) {
+    if (h.underline == null) continue;
+    const first = parsed.offsets[h.line], last = parsed.offsets[h.underline + 1] ?? text.length;
+    if (first >= end || last <= start) continue;
+    start = Math.min(start, first);
+    end = Math.max(end, last);
+    skip.add(h.underline);
+  }
+  end -= text.slice(start, end).match(/(?:\r\n|\r|\n)$/)?.[0].length ?? 0;
+  const old = text.slice(start, end);
+  const eol = old.match(/\r\n|\r|\n/)?.[0] || doc.eol;
+  const firstLine = parsed.offsets.indexOf(start);
+  const headings = new Map(parsed.outline.map(h => [h.line, h]));
+  let lastLevel = 0;
+  const lines = [];
+  const original = normalize(old).split('\n');
+  for (let i = 0; i < original.length; i++) {
+    if (skip.has(firstLine + i)) continue;
+    const heading = headings.get(firstLine + i);
+    lastLevel = step(heading?.level ?? 0);
+    let line = original[i];
+    if (direction && heading && heading.underline > heading.line + 1) {
+      const underline = heading.underline - firstLine;
+      line = original.slice(i, underline).join(useSetext(lastLevel) ? eol : ' ');
+      i = underline;
+    }
+    const body = line.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, '');
+    lines.push(useSetext(lastLevel) ? body + eol + (lastLevel === 1 ? '===' : '---') : prefix(lastLevel) + body);
+  }
+  const result = lines.join(eol);
+  if (doc.replace(start, end, result)) changed();
+  editAt(start + result.length - (useSetext(lastLevel) ? 3 + eol.length : 0));
+}
+
+function leaveTable(table) {
+  const end = model.offsets[Number(table.rows[table.rows.length - 1].dataset.tableLine) + 1] ?? model.text.length;
+  leaveAfterBlock(end + (active ? active.end - active.originalEnd : 0));
+}
+function leaveAfterBlock(pos) {
+  const next = doc.text.slice(pos).search(/\S/);
+  if (next >= 0) { editAt(pos + next); return; }
+  redraw();
+  const el = document.createElement('section');
+  el.className = 'block';
+  paper.append(el);
+  activate(doc.text.length, doc.text.length, el, doc.text.length);
+  if (!/\n[ \t]*\n$/.test(normalize(doc.text)))
+    active.pendingGap = /[\r\n]$/.test(doc.text) ? doc.eol : doc.eol + doc.eol;
+}
+
+function insertBlock(id, dimensions) {
+  const reading = !sourceMode;
+  const input = ensureInput();
+  if (id === 'codeBlock' && active?.fence) return;
+  const selected = input.value.slice(input.selectionStart, input.selectionEnd);
+  let body, caret, selectionLength = 0;
+  if (id === 'codeBlock' || id === 'mathBlock') {
+    const marker = id === 'mathBlock' ? '$$' : '\x60'.repeat(fenceWidth(selected));
+    const language = id === 'codeBlock' ? fenceLanguage('command') : '';
+    body = marker + language + '\n' + selected + '\n' + marker;
+    caret = marker.length + language.length + 1;
+    selectionLength = selected.length;
+  } else {
+    // A rule, table or TOC is inserted after any selected prose.
+    input.setSelectionRange(input.selectionEnd, input.selectionEnd);
+    body = id === 'table' ? tableMarkdown(dimensions.columns, dimensions.rows) : { hr: '---', toc: '[TOC]' }[id];
+    caret = id === 'table' ? 2 : body.length;
+  }
+  let start = selectedPosition(), end = selectedPosition(true);
+  if (id === 'table' && active?.region?.cell) {
+    const table = active.region.cell.closest('table');
+    const line = Number(table.rows[table.rows.length - 1].dataset.tableLine);
+    start = end = (model.offsets[line + 1] ?? model.text.length) + active.end - active.originalEnd;
+  } else if (id === 'table' && active?.fence) start = end = active.fence.end;
+  const before = doc.text.slice(0, start);
+  const after = doc.text.slice(end);
+  const left = !before || /\n[ \t]*\n$/.test(normalize(before)) ? '' : /[\r\n]$/.test(before) ? '\n' : '\n\n';
+  const right = !after || /^\n[ \t]*\n/.test(normalize(after)) ? '' : /^[\r\n]/.test(after) ? '\n' : '\n\n';
+  if (active?.fence && id !== 'table') {
+    insertText(left + body + right, left.length + caret, left.length + caret + selectionLength);
+    return;
+  }
+  const newline = (doc.text.slice(start, end).match(/\r\n|\r|\n/) || after.match(/\r\n|\r|\n/))?.[0] || doc.eol;
+  const gaps = active?.pendingGap || left.replace(/\n/g, newline);
+  const prefix = body.slice(0, caret).replace(/\n/g, newline);
+  const rawSelection = selectionLength ? doc.text.slice(start, end) : '';
+  const suffix = body.slice(caret + selectionLength).replace(/\n/g, newline);
+  doc.replace(start, end, gaps + prefix + rawSelection + suffix + right.replace(/\n/g, newline));
+  const point = start + gaps.length + prefix.length;
+  if (reading && sourceMode) { sourceMode = false; send('mode', { source: false }); }
+  editAt(point, point + rawSelection.length);
+  changed();
+}
+
+function insertImage(url) {
+  if (readOnly) return;
+  const input = ensureInput();
+  const alt = input.value.slice(input.selectionStart, input.selectionEnd).replace(/\n/g, ' ').replace(/[\\[\]]/g, '\\$&');
+  const image = '![' + alt + '](' + url + ')';
+  const afterRule = active?.ruleEdge?.side === 1 && active.start === active.ruleEdge.ruleEnd;
+  if (!alt && (afterRule || (!active?.pendingGap && !active?.ruleEdge))) {
+    const at = selectedPosition();
+    const parsed = model.text === doc.text ? model : layout(doc.text, context);
+    const eol = doc.text.slice(at).match(/\r\n|\r|\n/)?.[0] || doc.eol;
+    const place = imagePlacement(doc.text, at, parsed, eol);
+    if (place) {
+      doc.replace(place.at, place.at, place.left + image + place.right);
+      editAt(place.at + place.left.length + image.length);
+      changed();
+      return;
+    }
+  }
+  typeSelection(image);
+}
+
+function leaveCode() {
+  const code = active.fence;
+  const remaining = doc.text.slice(code.end);
+  const next = remaining.search(/\S/);
+  if (next >= 0) { editAt(code.end + next); area().scrollIntoView({ block: 'nearest' }); return; }
+  redraw();
+  const el = document.createElement('section');
+  el.className = 'block';
+  paper.append(el);
+  activate(doc.text.length, doc.text.length, el, doc.text.length);
+  let gap = '';
+  if (!code.indented && !code.footer) {
+    if (!/[\r\n]$/.test(doc.text)) gap += doc.eol;
+    gap += code.continuation + code.marker.repeat(code.width) + doc.eol + doc.eol;
+  } else if (!/\n[ \t]*\n$/.test(normalize(doc.text))) {
+    gap = /[\r\n]$/.test(doc.text) ? doc.eol : doc.eol + doc.eol;
+  }
+  // Merely moving the caret out of a block must leave the file unchanged.
+  active.pendingGap = gap;
+}
+
+let copyingMarkdown = false;
+
+function command(id) {
+  if (id === 'tableDeleteRow') {
+    const cell = tableTools.focusedCell(active?.region?.cell ?? active?.markCell);
+    if (cell) tableAction('deleteRow', cell);
+    return;
+  }
+  if (id === 'selectAll') {
+    if (sourceMode) {
+      source.focus({ preventScroll: true });
+      source.select();
+    } else if (readOnly) {
+      paper.focus({ preventScroll: true });
+      const range = document.createRange();
+      range.selectNodeContents(paper);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+    } else if (doc.text.length) {
+      if (active || model.text !== doc.text) redraw();
+      activateRendered(0, doc.text.length, paper, 0, doc.text.length, -1);
+    } else editAt(0);
+    return;
+  }
+  if (readOnly && id !== 'copy' && id !== 'copyMarkdown') return;
+  if (Object.hasOwn(inlineDelimiters, id)) { formatInline(id); return; }
+  switch (id) {
+    case 'deleteSelection': {
+      if (eraseDocumentSelection()) break;
+      const input = ensureInput();
+      if (input.selectionStart !== input.selectionEnd) typeSelection('');
+      break;
+    }
+    case 'source': switchSource(); break;
+    case 'undo': case 'redo': {
+      const point = doc.history(id === 'redo');
+      if (point != null) { editAt(point); changed(); }
+      break;
+    }
+    case 'cut': case 'copy': case 'copyMarkdown':
+      if (area() && window.getSelection().isCollapsed) area().focus({ preventScroll: true });
+      copyingMarkdown = id === 'copyMarkdown';
+      try { document.execCommand(id === 'cut' ? 'cut' : 'copy'); }
+      finally { copyingMarkdown = false; }
+      break;
+    case 'paste':
+      navigator.clipboard.readText().then(typeSelection).catch(() => send('status', { message: '请按 Ctrl+V 从剪贴板粘贴。' }));
+      break;
+    case 'image': send('requestCommand', { id: 'image' }); break;
+    case 'table': send('requestCommand', { id: 'table' }); break;
+    case 'indent': case 'outdent': indentSelection(id === 'outdent'); break;
+    case 'hr': case 'toc': case 'codeBlock': case 'mathBlock': insertBlock(id); break;
+    case 'quote': prefixLines(spacedMarker('>')); break;
+    case 'bulletList': case 'orderedList': case 'taskList': setListKind(id); break;
+    case 'paragraph': formatHeading(0); break;
+    case 'headingUp': formatHeading(0, -1); break;
+    case 'headingDown': formatHeading(0, 1); break;
+    default:
+      if (/^h[1-6]$/.test(id)) formatHeading(Number(id[1]));
+  }
+}
+
+function insertLineBeforeHeading(start) {
+  const newline = doc.text.slice(start).match(/\r\n|\r|\n/)?.[0] || doc.eol;
+  doc.replace(start, start, newline);
+  editAt(start);
+  changed();
+  return true;
+}
+
+function enterBeforeSourceHeading(event) {
+  if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey ||
+      !(sourceMode || editorOptions.revealMarkupOnFocus) || active?.region || active?.fence || active?.listPart) return false;
+  const input = area();
+  if (!input || input !== document.activeElement ||
+      input.selectionStart !== input.selectionEnd || !input.selectionStart) return false;
+  const caret = input.selectionStart;
+  const from = input.value.lastIndexOf('\n', caret - 1) + 1;
+  if (!/^ {0,3}#{1,6}[ \t]+$/.test(input.value.slice(from, caret))) return false;
+  const first = selectedPosition() - (caret - from);
+  if (!layout(doc.text, context).blocks.some(b => b.start === first && b.type === 'heading_open')) return false;
+  return insertLineBeforeHeading(first);
+}
+
+// Delete the physical Markdown line as one undoable edit. Keeping the other
+// line endings matters for both blank paragraphs and files with mixed EOLs.
+function removeSourceLine(start, end, caret) {
+  const next = end + (/^(?:\r\n|[\r\n])/.exec(doc.text.slice(end, end + 2))?.[0].length ?? 0);
+  doc.replace(start, next, '');
+  lastPosition = Math.max(start, caret - (next - start));
+  editAt(lastPosition);
+  changed();
+  return true;
+}
+
+function backspaceRule() {
+  if (sourceMode || readOnly || !active) return false;
+  const editor = active.rich?.root ?? active.input;
+  if (!editor.contains(document.activeElement)) return false;
+  const section = editor.closest('section.block');
+  if (!section) return false;
+  const selection = getSelection();
+  if (active.rich) {
+    if (!selection.isCollapsed || !editor.contains(selection.focusNode)) return false;
+  } else {
+    if (editor.selectionStart !== editor.selectionEnd) return false;
+    if (editor.selectionStart && (!editor.parentElement.hasAttribute('data-edit-lines') ||
+        !/^(?:[ \t]*>[ \t]?)+$/.test(editor.value.slice(0, editor.selectionStart)))) return false;
+  }
+  const node = active.rich ? selection.focusNode : editor;
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const host = active.formula?.matches('eqn') ? active.formula : element.closest(hostSelector) ?? section;
+  const previous = siblingHost(host, false);
+  const blank = previous?.closest('section.blank-lines');
+  const separator = blank ? siblingHost(blank, false) : previous;
+  if (!separator?.matches('.rule-block,hr[data-rule-line]')) return false;
+
+  // A table or list part can have several editing fields. An offset of zero
+  // inside a later cell or formatting run is still in the middle of the row.
+  const cell = active.region?.cell ?? active.markCell;
+  if (cell && cell !== host.rows?.[0]?.cells[0]) return false;
+  if (!active.fence && host !== active.formula) {
+    const before = document.createRange();
+    before.selectNodeContents(cell ?? host);
+    if (active.rich) before.setEnd(node, selection.focusOffset);
+    else before.setEndBefore(active.formula ?? editor);
+    if (before.toString() || before.cloneContents().querySelector('img,br,eq,eqn')) return false;
+  }
+
+  const following = logicalBlock(section)?.start ?? active.start;
+  if (blank) {
+    // One compact host may represent several visible blank rows. Delete the
+    // nearest row first, so Backspace cannot jump over it to the separator.
+    const { start, end } = logicalBlock(blank);
+    if (/\S/.test(doc.text.slice(end, following))) return false;
+    const line = doc.text.slice(start, end);
+    const last = start + Math.max(line.lastIndexOf('\n'), line.lastIndexOf('\r')) + 1;
+    return removeSourceLine(last, end, selectedPosition());
+  }
+  const rule = separator.closest('.rule-block');
+  const parsed = rule || model.text === doc.text ? model : layout(doc.text, context);
+  const bounds = rule ? logicalBlock(rule) : parsed.nestedRules.get(Number(separator.dataset.ruleLine));
+  if (!bounds || /\S/.test(doc.text.slice(bounds.end, following))) return false;
+  return removeSourceLine(bounds.start, bounds.end, selectedPosition());
+}
+
+function backspaceToList(event) {
+  if (event.key !== 'Backspace' || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey ||
+      sourceMode || !active || active.listPart || active.region || active.fence || active.formula) return false;
+  const caret = selectedPosition();
+  if (!caret || caret !== selectedPosition(true) || !/[\r\n\t ]/.test(doc.text[caret - 1]) ||
+      !/^[ \t]*(?:[\r\n]|$)/.test(doc.text.slice(caret))) return false;
+  // A rendered paragraph boundary normally occupies two Markdown newlines.
+  // Use the editable item's end: the parser can include those blank lines
+  // in the enclosing list token even though the caret is outside the list.
+  const parsed = model.text === doc.text ? model : layout(doc.text, context);
+  const last = parsed.lists.orderedParts.findLast(part => part.end < caret);
+  if (!last || !/^(?:(?:\r\n|[\r\n])[ \t]*){1,2}$/.test(doc.text.slice(last.end, caret))) return false;
+  doc.replace(last.end, caret, '');
+  editAt(last.end);
+  changed();
+  return true;
+}
+
+function moveRenderedEdge(event) {
+  const rich = active?.rich;
+  if (!rich || active.listPart || active.markCell || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
+  const key = event.key;
+  if (key === 'Enter' && rich.root.matches('.block:has(> :is(h1,h2,h3,h4,h5,h6))') && window.getSelection().isCollapsed) {
+    const start = active.start;
+    if (selectedPosition() <= start + rich.edge(false)) return insertLineBeforeHeading(start);
+  }
+  if (key === 'Enter' && active.index >= 0 && !model.blocks[active.index].blank &&
+      rich.root.matches('section.block') && window.getSelection().isCollapsed && selectedPosition() === active.end) {
+    // Between rendered blocks one empty source row separates paragraphs. Put
+    // a newly requested editable row after it, where it survives a reparse.
+    const gap = /^(\r\n|\n|\r)(?:[ \t]*(\r\n|\n|\r))?/.exec(doc.text.slice(active.end));
+    if (gap && model.blocks[active.index + 1]) {
+      const at = active.end + gap[0].length;
+      const newline = gap[2] || gap[1];
+      doc.replace(at, at, gap[2] ? newline : newline + newline);
+      editAt(gap[2] ? at : at + newline.length);
+      changed();
+      return true;
+    }
+  }
+  if (!['Backspace','Delete'].includes(key)) return false;
+  if (!window.getSelection().isCollapsed) return false;
+  rich.capture();
+  const next = key === 'Delete';
+  const point = selectedPosition();
+  const edge = active.start + rich.edge(next);
+  if (next ? point < edge : point > edge) return false;
+  const start = active.start, end = active.end;
+  const blocks = layout(doc.text, context).blocks;
+  const sibling = next ? blocks.find(b => b.start > end) : blocks.findLast(b => b.end < start);
+  if (!sibling) {
+    if (!next && edge > start && /^ {0,3}#{1,6}[ \t]/.test(rich.raw)) formatHeading(0);
+    // Keep Backspace/Delete away from invisible delimiters at document edges.
+    return true;
+  }
+  // Never join visible text to the literal rule markers when deleting a
+  // paragraph boundary. Backspace from the other side handles the whole row.
+  if (sibling.type === 'hr') return true;
+  const from = next ? end : sibling.end;
+  const to = next ? sibling.start : start;
+  // Joining a paragraph directly to a GFM table changes its header or last row.
+  for (const table of paper.querySelectorAll('table')) {
+    const bounds = tableBounds(table);
+    if (!bounds || (next ? bounds.start !== to : bounds.end < from || bounds.end > to ||
+        !/^(?:\r\n|\r|\n)?$/.test(doc.text.slice(from, bounds.end)))) continue;
+    const row = table.rows[next ? 0 : table.rows.length - 1];
+    if (table.hasAttribute('data-table-end')) focusTableCell(row.cells[next ? 0 : row.cells.length - 1], next ? 0 : Infinity);
+    return true;
+  }
+  // An invisible reference definition can share the gap between blocks.
+  if (/^\s*$/.test(doc.text.slice(from, to)) && doc.replace(from, to, '')) {
+    editAt(from);
+    changed();
+  }
+  return true;
+}
+
+// A single section can contain a quotation, several nested list items and a
+// code fence. Follow their rendered order; Markdown marker offsets aren't rows.
+const hostSelector = '[data-list-part],pre[data-fence],table[data-table-end],.blank-line-text,.list-gap,h1,h2,h3,h4,h5,h6,p,eqn[data-tex],hr[data-rule-line]';
+function focusNestedRuleEdge(hr, forward) {
+  let section = hr.closest('section.block');
+  if (active || model.text !== doc.text) {
+    const start = logicalBlock(section).start;
+    const ordinal = [...section.querySelectorAll('hr[data-rule-line]')].indexOf(hr);
+    redraw();
+    section = paper.children[model.blocks.findIndex(block => block.start === start)];
+    hr = section?.querySelectorAll('hr[data-rule-line]')[ordinal];
+    if (!hr) return false;
+  }
+  const line = Number(hr.dataset.ruleLine);
+  const rule = model.nestedRules.get(line);
+  return !!rule && openRuleEdge(Number(section.dataset.index), forward ? 1 : -1, { ...rule, line, last: line + 1 });
+}
+
+function hostWalker(section) {
+  return document.createTreeWalker(section, NodeFilter.SHOW_ELEMENT, el => {
+    if (el.matches('table:not([data-table-end]),.toc,.katex,.graphic-preview,.metadata')) return NodeFilter.FILTER_REJECT;
+    if (el.matches(hostSelector) && !(el.matches('p') && el.querySelector('[data-list-part]')))
+      return NodeFilter.FILTER_ACCEPT;
+    return NodeFilter.FILTER_SKIP;
+  });
+}
+
+function siblingHost(host, forward) {
+  const section = host.closest('section.block');
+  if (host !== section) {
+    const walker = hostWalker(section);
+    walker.currentNode = host;
+    const sibling = forward ? walker.nextSibling() : walker.previousSibling();
+    if (sibling) return sibling;
+  }
+  const next = forward ? section.nextElementSibling : section.previousElementSibling;
+  if (!next) return null;
+  const walker = hostWalker(next);
+  return (forward ? walker.firstChild() : walker.lastChild()) ?? next;
+}
+
+let verticalColumn = null;
+paper.addEventListener('pointerdown', () => { verticalColumn = null; });
+paper.addEventListener('beforeinput', event => {
+  verticalColumn = null;
+  if (!event.inputType.startsWith('delete') && !event.inputType.startsWith('insert')) return;
+  const plan = tableSelectionPlan();
+  if (!plan && event.inputType === 'deleteContentBackward' && !event.isComposing &&
+      window.getSelection().isCollapsed && backspaceRule()) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (!plan) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.inputType.startsWith('delete')) replaceTableSelection(plan, '');
+  else if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') replaceTableSelection(plan, '\n');
+  else if (event.data != null) replaceTableSelection(plan, event.data);
+}, true);
+
+function releaseCaretHost() {
+  // Navigating through an unchanged document should never recreate every block.
+  if (!active || model.text !== doc.text || active.index < 0 || editorOptions.revealMarkupOnFocus) return;
+  const { index, listPart, rich, input } = active;
+  if (rich && !rich.mark && !active.pendingGap) {
+    rich.dispose();
+  } else if (listPart && !rich) {
+    const slot = input.closest('.list-slot');
+    const body = slot.parentElement.closest('[data-list-part]');
+    slot.replaceWith(document.createTextNode(input.value));
+    resetInlineMap(body);
+  } else {
+    rich?.dispose();
+    const restored = section(model.blocks[index], index);
+    paper.children[index].replaceWith(restored);
+    enhanceMarkdown(restored);
+  }
+  active = null;
+}
+
+function putCaret(host, point) {
+  const { node, offset } = point;
+  if (node === active?.input) {
+    node.setSelectionRange(offset, offset);
+  } else if (active?.rich?.root.contains(node)) {
+    getSelection().collapse(node, offset);
+    active.rich.capture();
+  } else {
+    let pos = readPosition(node, offset);
+    if (host.matches('eqn[data-tex]')) {
+      const block = logicalBlock(host.closest('section.block'));
+      pos = block.start + (displayMathBody(doc.text.slice(block.start, block.end))?.first ?? 0);
+    }
+    if (pos == null) return false;
+    releaseCaretHost();
+    editAt(pos);
+  }
+  const field = active?.input;
+  if (active?.rich) {
+    const sel = getSelection();
+    const range = sel.rangeCount && sel.getRangeAt(0).cloneRange();
+    if (range && active.rich.root.classList.contains('blank-lines')) {
+      // Newlines have line boxes, but Blink reports no rect for the
+      // collapsed position beside one. The trailing <br> owns the last row.
+      const text = range.startContainer, at = range.startOffset;
+      if (text.nodeType === Node.TEXT_NODE && at < text.length) range.setEnd(text, at + 1);
+      else range.selectNode(active.rich.root.querySelector('.blank-line-text > br'));
+    }
+    const box = range && range.getBoundingClientRect();
+    if (box?.height && (box.bottom > innerHeight || box.top < 0))
+      window.scrollBy(0, box.top < 0 ? box.top - 12 : box.bottom - innerHeight + 12);
+  } else field?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  return true;
+}
+
+function enterCaretHost(host, forward, vertical) {
+  // A thematic break has a box, but no text caret. Skip the whole run in
+  // one keystroke and keep the desired column when entering the next row.
+  while (host?.matches('.rule-block,hr[data-rule-line]')) {
+    const rule = host;
+    host = siblingHost(host, forward);
+    if (!host) {
+      const section = rule.closest('.rule-block');
+      if (section) focusBesideRule(Number(section.dataset.index), forward ? 1 : -1);
+      else focusNestedRuleEdge(rule, forward);
+      return true;
+    }
+  }
+  if (!host) return false;
+  if (host.matches('.blank-line-text')) {
+    const text = host.firstChild;
+    const offset = text.nodeType === Node.TEXT_NODE && !forward ? text.data.lastIndexOf('\n') + 1 : 0;
+    return putCaret(host, { node: text.nodeType === Node.TEXT_NODE ? text : host, offset });
+  }
+  if (host.matches('table[data-table-end]')) {
+    const cells = [...host.rows[forward ? 0 : host.rows.length - 1].cells];
+    host = vertical ? cells.reduce((a,b) => {
+      const distance = cell => {
+        const bounds = cell.getBoundingClientRect();
+        return Math.max(0, bounds.left - verticalColumn, verticalColumn - bounds.right);
+      };
+      return distance(a) <= distance(b) ? a : b;
+    }) : cells.at(forward ? 0 : -1);
+  }
+  const layout = new CaretLines(host);
+  try {
+    const point = vertical ? layout.point(forward ? 0 : layout.rows.length - 1, verticalColumn) : layout.edge(!forward);
+    return putCaret(host, point);
+  } finally { layout.dispose(); }
+}
+
+function moveOutsideTable(cell, forward, vertical) {
+  if (vertical && verticalColumn == null) {
+    const box = cell.getBoundingClientRect();
+    verticalColumn = (box.left + box.right) / 2;
+  }
+  return enterCaretHost(siblingHost(cell.closest('table'), forward), forward, vertical);
+}
+
+function moveVisualCaret(event) {
+  if (!active || sourceMode || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) ||
+      event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || active.region?.cell || active.markCell) return false;
+  const field = active.rich ? null : active.input;
+  const selection = getSelection();
+  const forward = ['ArrowRight','ArrowDown'].includes(event.key);
+  if (active.rich?.root === paper) {
+    const collapsed = selection.isCollapsed;
+    editAt(selectedPosition(forward));
+    return collapsed && active?.rich?.root !== paper ? moveVisualCaret(event) : true;
+  }
+  if (field ? (document.activeElement !== field || field.selectionStart !== field.selectionEnd)
+            : (!selection.isCollapsed || !active.rich.root.contains(selection.focusNode))) return false;
+  const node = field ?? selection.focusNode, offset = field ? field.selectionStart : selection.focusOffset;
+  const section = (field ?? active.rich.root).closest('section.block');
+  const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const host = active.formula ?? element.closest(hostSelector) ?? section;
+  const vertical = ['ArrowDown','ArrowUp'].includes(event.key);
+  if (vertical && section?.classList.contains('blank-lines') && active.rich) {
+    // A collapsed DOM range on a newline has no reliable line box in Blink.
+    // Keep the compact text node and walk its logical rows by source position.
+    const { rich } = active;
+    rich.capture();
+    const view = rich.field, caret = view.selectionStart;
+    const start = caret ? view.value.lastIndexOf('\n', caret - 1) + 1 : 0;
+    const end = view.value.indexOf('\n', caret);
+    verticalColumn ??= section.getBoundingClientRect().left;
+    if (forward ? end >= 0 : start > 0) {
+      const previous = start > 1 ? view.value.lastIndexOf('\n', start - 2) + 1 : 0;
+      const next = forward ? end + 1 : previous;
+      return putCaret(section, { node: section.querySelector('.blank-line-text').firstChild, offset: next });
+    }
+    enterCaretHost(siblingHost(section, forward), forward, true);
+    return true;
+  }
+  if (!vertical && field && (forward ? offset < field.value.length : offset > 0)) return false;
+  if (!vertical && node.nodeType === Node.TEXT_NODE && (forward ? offset < node.length : offset > 0)) return false;
+  const lines = new CaretLines(active.formula ? field : host, field);
+  try {
+    if (vertical) {
+      const here = lines.caret(node, offset);
+      verticalColumn ??= here.x;
+      const next = here.row + (forward ? 1 : -1);
+      if (lines.rows[next]) return putCaret(host, lines.point(next, verticalColumn));
+    } else {
+      const edge = lines.edge(forward);
+      if (edge.node !== node || edge.offset !== offset) {
+        if (!field || !active.listPart) return false;
+        // At the end of a list run, the next visible run may still be in this item.
+        const runs = [...new Set(lines.rows.flatMap(row => row.parts.map(p => p.node)))];
+        const adjacent = runs[runs.indexOf(field) + (forward ? 1 : -1)];
+        if (adjacent) return putCaret(host, { node: adjacent, offset: forward ? 0 : adjacent.length });
+        return false;
+      }
+    }
+    const next = siblingHost(host, forward);
+    if (!next && forward && vertical && active.fence) { leaveCode(); return true; }
+    return next ? enterCaretHost(next, forward, vertical) : true;
+  } finally { lines.dispose(); }
+}
+
+function shortcutKey(event) {
+  const symbols = { Backquote: '\x60', Comma: ',', Period: '.', Minus: '-', Slash: '/', Equal: '=', Semicolon: ';',
+    BracketLeft: '[', BracketRight: ']', Backslash: '\\', Quote: "'" };
+  const key = /^Digit\d$/.test(event.code) ? event.code.slice(-1) : symbols[event.code]
+    ?? (event.key.length === 1 ? event.key.toUpperCase() : event.key);
+  const keyNames = { ' ': 'Space', Escape: 'Esc', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right' };
+  return [...(event.ctrlKey || event.metaKey ? ['Ctrl'] : []), ...(event.altKey ? ['Alt'] : []),
+    ...(event.shiftKey ? ['Shift'] : []), keyNames[key] ?? key].join('+');
+}
+document.addEventListener('keydown', e => {
+  if (!['ArrowUp','ArrowDown'].includes(e.key) || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) verticalColumn = null;
+  if (e.isComposing || e.keyCode === 229) return;
+  const check = e.target.closest?.('.check[role="checkbox"]');
+  if (check && (e.key === ' ' || e.key === 'Enter') && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    e.preventDefault();
+    toggleTask(check);
+    return;
+  }
+  const cell = active?.region?.cell ?? active?.markCell;
+  const deleting = e.key === 'Backspace' || e.key === 'Delete';
+  const typing = !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Enter');
+  if (deleting || typing) {
+    const plan = tableSelectionPlan();
+    if (plan) {
+      e.preventDefault();
+      replaceTableSelection(plan, deleting ? '' : e.key === 'Enter' ? '\n' : e.key);
+      return;
+    }
+  }
+  if (tableTools.shortcut(e, cell)) { e.preventDefault(); return; }
+  if (cell && (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey))) {
+    e.preventDefault();
+    const table = cell.closest('table');
+    const row = cell.parentElement.rowIndex, col = cell.cellIndex, width = table.rows[0].cells.length;
+    const index = e.key === 'Tab' ? row * width + col + (e.shiftKey ? -1 : 1) : (row + 1) * width + col;
+    const target = table.rows[Math.floor(index / width)]?.cells[index % width];
+    if (target && !e.ctrlKey && !e.metaKey) {
+      focusTableCell(target);
+    } else leaveTable(table);
+    return;
+  }
+  const bind = shortcuts[shortcutKey(e).toLowerCase()];
+  if (bind && (bind !== 'tableDeleteRow' || tableTools.focusedCell(cell))) {
+    e.preventDefault();
+    // Commit the selection before the next keystroke. A paged preview needs
+    // the host to select bytes outside the rendered window.
+    if (!readOnly && (bind === 'selectAll' || Object.hasOwn(inlineDelimiters, bind))) command(bind);
+    else send('requestCommand', { id: bind });
+    return;
+  }
+  if (readOnly) return;
+  if (arrowInTable(e, cell)) { e.preventDefault(); return; }
+  if (!e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'Backspace' || e.key === 'Delete') && eraseDocumentSelection()) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Backspace' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && backspaceRule()) {
+    e.preventDefault();
+    return;
+  }
+  if (active?.formula?.tagName === 'EQN' && e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    leaveAfterBlock(logicalBlock(active.formula.closest('section.block')).end);
+    return;
+  }
+  if (moveVisualCaret(e) || backspaceToList(e) || moveRenderedEdge(e) || enterBeforeSourceHeading(e)) { e.preventDefault(); return; }
+  if (!sourceMode && !editorOptions.revealMarkupOnFocus && !active && !window.getSelection().isCollapsed &&
+      !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || ['Enter','Backspace','Delete'].includes(e.key))) {
+    e.preventDefault();
+    typeSelection(e.key === 'Enter' ? '\n' : e.key.length === 1 ? e.key : '');
+    return;
+  }
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Backspace') &&
+      (e.target === area() || active?.rich?.root.contains(e.target) || e.target === paper || e.target === document.body)) {
+    active?.rich?.capture();
+    const input = area();
+    const edit = pairedEdit(input?.value ?? '', input?.selectionStart ?? 0, input?.selectionEnd ?? 0, e.key, editorOptions);
+    if (edit) {
+      e.preventDefault();
+      const field = input ?? ensureInput();
+      if (!input) {
+        const actual = pairedEdit(field.value, field.selectionStart, field.selectionEnd, e.key, editorOptions);
+        if (actual) Object.assign(edit, actual);
+        else { insertText(e.key); return; }
+      }
+      if ('text' in edit) field.setRangeText(edit.text, edit.start, edit.end);
+      field.setSelectionRange(edit.first, edit.last);
+      if ('text' in edit) syncInput();
+      else if (active?.rich) active.rich.positions(rawIndex(active.rich.raw, edit.first), rawIndex(active.rich.raw, edit.last));
+      return;
+    }
+  }
+  if (sourceCodeKey(e)) { e.preventDefault(); return; }
+  if (handleListKey(e)) { e.preventDefault(); return; }
+  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && enterTypedFence()) {
+    e.preventDefault();
+    return;
+  }
+  if (active?.fence && (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey)))) {
+    e.preventDefault();
+    leaveCode();
+    return;
+  }
+  if (active?.fence && e.key === 'Tab' && (!e.shiftKey || markdownOptions.codeOutdent)) {
+    e.preventDefault();
+    applyIndent(active.input, e.shiftKey);
+    return;
+  }
+  if (active && e.key === 'Escape') {
+    e.preventDefault();
+    lastPosition = selectedPosition();
+    redraw();
+    paper.focus({ preventScroll: true });
+  } else if (!sourceMode && !active && !e.altKey && !e.metaKey && !e.ctrlKey &&
+    (e.key.length === 1 || e.key === 'Enter') && !(e.target instanceof HTMLAnchorElement)) {
+    e.preventDefault();
+    editAt(lastPosition);
+    insertText(e.key === 'Enter' ? '\n' : e.key);
+  }
+});
+
+function copySelection(event) {
+  if (!event.clipboardData || (readOnly && event.type === 'cut')) return;
+  const cut = event.type === 'cut';
+  const plan = cut && tableSelectionPlan();
+  if (plan?.blocked) { event.preventDefault(); return; }
+  const selection = window.getSelection();
+  const input = area();
+  let start, end, html, tableText, partialTable = false;
+  if (selection.rangeCount && !selection.isCollapsed && paper.contains(selection.anchorNode) &&
+      paper.contains(selection.focusNode) && document.activeElement !== input) {
+    const range = selection.getRangeAt(0);
+    const container = document.createElement('div');
+    container.append(range.cloneContents());
+    html = container.innerHTML;
+    function boundary(node, offset, last) {
+      const el = (node.nodeType === 1 ? node : node.parentElement)?.closest('section.block');
+      if (!el) return node === paper ? (last ? doc.text.length : 0) : null;
+      const span = document.createRange();
+      span.selectNodeContents(el);
+      if (last) span.setStart(node, offset); else span.setEnd(node, offset);
+      if (!span.toString()) return logicalBlock(el)[last ? 'end' : 'start'];
+      if (node.nodeType !== Node.TEXT_NODE) {
+        let child = node.childNodes[last ? offset - 1 : offset];
+        if (child?.nodeType === Node.ELEMENT_NODE) {
+          const block = logicalBlock(el);
+          const atom = inlineSpan(el, doc.text.slice(block.start, block.end), child);
+          if (atom?.atom) return block.start + (last ? atom.last : atom.first);
+        }
+        while (child && child.nodeType !== Node.TEXT_NODE) child = last ? child.lastChild : child.firstChild;
+        if (child) { node = child; offset = last ? child.length : 0; }
+      }
+      let pos = readPosition(node, offset);
+      if (pos == null || node.nodeType !== Node.TEXT_NODE || offset !== (last ? node.length : 0)) return pos;
+      const selected = selection.toString();
+      const markers = { STRONG: ['**', '__'], EM: ['*', '_'], S: ['~~'], MARK: ['=='],
+        SUB: ['~'], SUP: ['^'], CODE: ['\x60'] };
+      for (let inline = node.parentElement; inline !== el && inline; inline = inline.parentElement) {
+        if (!(last ? selected.endsWith(inline.textContent) : selected.startsWith(inline.textContent))) break;
+        if (inline.tagName === 'U') {
+          if (last && doc.text.slice(pos, pos + 4).toLowerCase() === '</u>') pos += 4;
+          if (!last && doc.text.slice(pos - 3, pos).toLowerCase() === '<u>') pos -= 3;
+        } else if (inline.tagName === 'A') {
+          if (last) pos = afterLink(doc.text, pos);
+          else if (doc.text[pos - 1] === '[') pos--;
+        } else {
+          const marker = markers[inline.tagName]?.find(mark => last ? doc.text.startsWith(mark, pos)
+            : doc.text.slice(pos - mark.length, pos) === mark);
+          if (marker) pos += last ? marker.length : -marker.length;
+        }
+      }
+      return pos;
+    }
+    start = boundary(range.startContainer, range.startOffset, false);
+    end = boundary(range.endContainer, range.endOffset, true);
+    const [left, right] = tableCopyEdges(range);
+    const tables = [...new Set([left?.table, right?.table].filter(Boolean))];
+    if (tables.length && start != null && end != null) {
+      const chunks = [];
+      let cursor = start, stop = end;
+      for (const table of tables) {
+        const bounds = tableBounds(table);
+        if (!bounds) continue;
+        const rowEnd = contentEnd(doc.text, bounds.start, bounds.end);
+        if (left?.table === table) cursor = bounds.start;
+        if (right?.table === table) stop = rowEnd;
+        chunks.push(doc.text.slice(cursor, bounds.start));
+        const partial = (left?.table === table && !left.complete) || (right?.table === table && !right.complete);
+        partialTable ||= partial;
+        chunks.push(partial ? selectedCellText(table, range) : doc.text.slice(bounds.start, rowEnd));
+        cursor = rowEnd;
+      }
+      if (chunks.length) tableText = chunks.join('') + doc.text.slice(cursor, stop);
+    }
+  } else {
+    if (event.target instanceof HTMLInputElement && event.target !== input) return;
+    start = selectedPosition(); end = selectedPosition(true);
+    if (!sourceMode && active?.region?.cell && input?.selectionStart < input?.selectionEnd) {
+      partialTable = true;
+      tableText = input.value.slice(input.selectionStart, input.selectionEnd);
+    }
+  }
+  if (plan) { start = plan.left.position; end = plan.right.position; }
+  if (start == null || end == null || end < start) return;
+  if (start === end) {
+    if (readOnly || !editorOptions.copyLine) return;
+    if (cut && !sourceMode && (active?.region?.cell || active?.markCell || tableCellAt(model, paper, start))) {
+      event.preventDefault();
+      return;
+    }
+    [start, end] = logicalLine(doc.text, start);
+    if (start === end) return;
+  }
+  const raw = doc.text.slice(start, end);
+  let plain = raw;
+  if (!sourceMode && !copyingMarkdown && !(active?.fence && !html)) {
+    const rendered = document.createElement('div');
+    rendered.innerHTML = html ?? layout(raw, context).blocks.map(block => block.html()).join('\n');
+    if (!editorOptions.copyMarkdown) {
+      plain = html ? selection.toString() : [...rendered.children].map(el => el.textContent).join('\n');
+      if (/(?:\r\n|\r|\n)$/.test(raw) && !plain.endsWith('\n')) plain += '\n';
+    }
+    if (!partialTable) event.clipboardData.setData('text/html', clipboardHtml(rendered.innerHTML));
+  }
+  event.clipboardData.setData('text/plain', tableText != null && (copyingMarkdown || editorOptions.copyMarkdown || active?.region?.cell && !html) ? tableText : plain);
+  event.preventDefault();
+  if (event.type === 'cut' && !readOnly) {
+    if (plan) { replaceTableSelection(plan, ''); return; }
+    if (eraseDocumentSelection()) return;
+    if (!sourceMode && !editorOptions.revealMarkupOnFocus && !active?.fence && !active?.region && !active?.listPart) {
+      editAt(start, end);
+      if (active?.rich) { typeSelection(''); return; }
+    }
+    if (doc.replace(start, end, '')) { editAt(start); changed(); }
+  }
+}
+document.addEventListener('copy', copySelection);
+document.addEventListener('cut', copySelection);
+
+document.addEventListener('paste', e => {
+  if (readOnly) { e.preventDefault(); return; }
+  const remote = pastedImageUrl(e.clipboardData);
+  if (remote) {
+    e.preventDefault(); send('pasteImageUrl', { url: remote }); return;
+  }
+  const items = [...(e.clipboardData?.items || [])];
+  const item = items.find(i => i.kind === 'file' && /^image\//.test(i.type));
+  if (!item) {
+    if ((!area() || active?.rich) && e.clipboardData) {
+      e.preventDefault();
+      const text = e.clipboardData.getData('text/plain');
+      typeSelection(text);
+    }
+    return;
+  }
+  const file = item.getAsFile();
+  if (!file) return;
+  e.preventDefault();
+  const reader = new FileReader();
+  reader.onload = () => send('pasteImage', { name: file.name || 'image.png', data: reader.result.split(',')[1] });
+  reader.readAsDataURL(file);
+});
+
+let htmlSections;
+async function prepareExport(token, baseUrl, htmlDestination) {
+  const outline = htmlDestination && (context.segmented ? (htmlSections ??= htmlOutline(context)) : htmlOutline(context));
+  const printed = layout(doc.text, outline ? { ...context, htmlOutline: outline } : context);
+  print.replaceChildren(...printed.blocks.map(section));
+  if (htmlDestination) {
+    document.body.classList.add('preparing-print');
+    await enhanceMarkdown(print, true);
+    send('htmlReady', { token, html: await plainHtml(print, baseUrl, htmlDestination) });
+    return;
+  }
+  for (const heading of print.querySelectorAll('[id]')) heading.id = 'print-' + heading.id;
+  for (const link of print.querySelectorAll('a[href]')) {
+    const href = link.getAttribute('href');
+    if (href.startsWith('#')) link.setAttribute('href', '#print-' + href.slice(1));
+    else if (baseUrl) {
+      try { link.href = new URL(href.replace(/\\/g, '/'), baseUrl).href; } catch { /* Keep the original link. */ }
+    }
+  }
+  document.body.classList.add('preparing-print');
+  await enhanceMarkdown(print, true);
+  // Force offscreen print layout before fonts.ready so math fonts start loading.
+  void print.offsetHeight;
+  const images = [...print.querySelectorAll('img')];
+  let timer;
+  await Promise.race([Promise.all([document.fonts.ready, ...images.map(img => img.decode().catch(() => {}))]),
+    new Promise(resolve => { timer = setTimeout(resolve, 12000); })]);
+  clearTimeout(timer);
+  const missing = images.filter(img => !img.complete || !img.naturalWidth).map(img => img.dataset.originalSrc || img.alt || img.src);
+  send('exportReady', { token, missing: [...new Set(missing)] });
+}
+
+function settings(data) {
+  if (data.shortcuts) {
+    const entries = Object.entries(data.shortcuts);
+    shortcuts = Object.fromEntries(entries.map(([k, v]) => [k.toLowerCase(), v]));
+    tableTools.setDeleteKey(entries.find(([, id]) => id === 'tableDeleteRow')?.[0]);
+  }
+}
+settings({ shortcuts });
+bridge?.addEventListener('message', ({ data }) => {
+  switch (data.type) {
+    case 'exportContext': htmlSections = null; context = { ...exportContext(data), segmented: data.segmented === true, equationOffset: 0 }; break;
+    case 'load':
+      viewport?.dispose();
+      viewport = null;
+      clearTimeout(outlineTimer);
+      doc.load(data.text ?? '', data.keepEol ? doc.eol : data.defaultEol ?? '\n');
+      lastOutline = '';
+      lastPosition = 0;
+      readOnly = Boolean(data.readOnly);
+      taskPage = readOnly && Number.isSafeInteger(data.taskPage) ? data.taskPage : null;
+      windowSyntax = taskPage !== null ? data.syntax : null;
+      pendingResize = null;
+      hasEarlierPage = !!data.pageStart && data.pageStart !== '0';
+      hasLaterPage = data.pageEnd != null && data.pageEnd !== data.documentSize;
+      source.readOnly = readOnly;
+      sourceMode = Boolean(data.source);
+      redraw();
+      if (!readOnly && !doc.text) editAt(0);
+      window.scrollTo(0, 0);
+      viewport = pageViewport(paper, model, data, send);
+      if (sourceMode) source.scrollTop = 0;
+      send('mode', { source: sourceMode });
+      break;
+    case 'pageScroll': viewport?.scroll(data.direction, data.page === true); break;
+    case 'snapshot': {
+      syncInput();
+      let text = doc.text;
+      if (active?.rich?.composition) {
+        const { rich, start, end, pendingGap } = active;
+        const draft = rich.composition.text;
+        const suffix = ruleSeparatorAfter(rawIndex(rich.raw, rich.composition.end), draft);
+        text = text.slice(0, start) + (draft && pendingGap || '') + rich.snapshot() + suffix + text.slice(end);
+      }
+      send('snapshot', { token: data.token, text });
+      break;
+    }
+    case 'settings': settings(data); break;
+    case 'preferences': {
+      const previous = editorOptions.revealMarkupOnFocus;
+      const start = selectedPosition(), end = selectedPosition(true);
+      if (data.editor) Object.assign(editorOptions, data.editor);
+      if (previous !== editorOptions.revealMarkupOnFocus && active && !active.region && !active.fence && !active.listPart) editAt(start, end);
+      applyMarkdownSettings(data.markdown);
+      break;
+    }
+    case 'theme': applyTheme(data.theme, data.nightMode === true); break;
+    case 'sidebarInset': setSidebarInset(data.pixels, data.duration); break;
+    case 'command': command(data.id); break;
+    case 'goto': navigateLine(data.line); break;
+    case 'contextClosed': if (data.session === contextSession) contextSession = 0; break;
+    case 'insert': if (!readOnly) typeSelection(data.text); break;
+    case 'insertImage': insertImage(data.url); break;
+    case 'insertTable':
+      if (!readOnly && Number.isInteger(data.columns) && Number.isInteger(data.rows) &&
+          data.columns > 0 && data.rows > 0 && data.columns * data.rows <= 16384)
+        insertBlock('table', data);
+      break;
+    case 'tableDimensions': {
+      if (pendingResize?.token !== data.token) break;
+      const { cell } = pendingResize;
+      pendingResize = null;
+      if (Number.isInteger(data.columns) && Number.isInteger(data.rows) && data.columns > 0 &&
+          data.rows > 0 && data.columns * data.rows <= 16384) tableAction('resize', cell, data);
+      break;
+    }
+    case 'export': prepareExport(data.token, data.baseUrl); break;
+    case 'exportHtml': prepareExport(data.token, data.baseUrl, data.outputUrl)
+      .catch(error => send('htmlReady', { token: data.token, error: String(error.message || error) })); break;
+    case 'exportEnd':
+      if (context.segmented) context.equationOffset += print.querySelectorAll('eqn[data-equation]').length;
+      document.body.classList.remove('preparing-print');
+      print.replaceChildren();
+      break;
+  }
+});
+setColors(print, themes.meta.light);
+styleMarkdown();
+applyTheme(window.__editorAppearance?.theme, window.__editorAppearance?.nightMode === true);
+redraw();
+send('ready');

@@ -1,0 +1,42 @@
+.manuscript.first-line-indent .block > p { text-indent: 2em; }
+.manuscript[data-whitespace="preserve"] :is(p, h1, h2, h3, h4, h5, h6, [data-list-part]) { white-space: pre-wrap; }
+.manuscript[data-whitespace="lines"] :is(p, [data-list-part]) { white-space: pre-line; }
+.show-explicit-break .explicit-break::before { content: "<br/>"; }
+.show-explicit-break .explicit-break {
+  display: inline; color: var(--muted); font: .75em var(--mono);
+}
+.manuscript .markdown-alert {
+  background: var(--hover); border-left-color: var(--link); padding: .65em 1em; color: var(--text);
+}
+.manuscript .markdown-alert::before {
+  display: block; content: attr(data-alert-title); font-weight: 650; color: var(--link);
+}
+.manuscript .markdown-alert:is([data-alert="CAUTION"],[data-alert="WARNING"]) { border-left-color: var(--number); }
+.manuscript .markdown-alert:is([data-alert="CAUTION"],[data-alert="WARNING"])::before { color: var(--number); }
+.manuscript mark { color: var(--heading); background: color-mix(in srgb, #e4b339 42%, var(--paper)); }
+.manuscript eqn { display: block; position: relative; text-align: center; }
+.manuscript eqn[data-equation] { padding-inline: 2.8em; }
+.manuscript eqn[data-equation]::after {
+  content: "(" attr(data-equation) ")"; position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font: .88em var(--body-face);
+}
+.manuscript .graphic-preview { overflow-x: auto; }
+.manuscript .graphic-preview:empty { display: none; }
+.manuscript .graphic-preview svg { display: block; max-width: 100%; height: auto; margin: auto; }
+.manuscript .code-frame:has(pre.writing) > .graphic-preview,
+.manuscript .graphic-preview.complete + pre:not(.writing) { display: none; }
+.manuscript pre[data-fence], .manuscript pre[data-fence] textarea { tab-size: var(--code-tab, 4); }
+.manuscript.wrap-code pre[data-fence] { overflow-x: hidden; }
+.manuscript.wrap-code .code-body { width: 100%; min-width: 0; }
+.manuscript.wrap-code pre[data-fence] :is(code,textarea), .wrap-code .code-gutter > span {
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+}
+.number-code .code-body { margin-inline-start: calc(var(--gutter-digits, 2) * 1ch + 1.4em); }
+.manuscript.number-code .code-body { min-width: calc(100% - var(--gutter-digits, 2) * 1ch - 1.4em); }
+.manuscript.number-code.wrap-code .code-body { width: calc(100% - var(--gutter-digits, 2) * 1ch - 1.4em); }
+.code-gutter { pointer-events: none; user-select: none; position: absolute; inset: 0; overflow: visible; }
+.code-gutter > span { display: block; position: relative; min-height: 1lh; color: transparent; }
+.code-gutter > span::before {
+  content: attr(data-line); position: absolute; right: calc(100% + .9em); color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}

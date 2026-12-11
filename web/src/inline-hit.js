@@ -1,0 +1,179 @@
+import { lineOffsets } from './model.js';
+
+// Associate rendered text runs with their original inline Markdown. Positions
+// remain UTF-16 source offsets, even when one glyph came from an HTML entity.
+export function decodeRun(raw) {
+  let text = '';
+  const offsets = [0];
+  for (let i = 0; i < raw.length;) {
+    let value = raw[i++];
+    if (value === '\r') { if (raw[i] === '\n') i++; value = '\n'; }
+    else if (value === '\\' && i < raw.length && /[!-/:-@\[-`{-~]/.test(raw[i])) value = raw[i++];
+    else if (value === '&') {
+      const match = /^[\w#]{1,32};/.exec(raw.slice(i, i + 33));
+      if (match) {
+        const entity = document.createElement('textarea');
+        entity.innerHTML = '&' + match[0];
+        if (entity.value !== '&' + match[0]) { value = entity.value; i += match[0].length; }
+      }
+    }
+    text += value;
+    for (let j = 0; j < value.length; j++) offsets.push(i);
+  }
+  return { text, offsets };
+}
+
+// Omit a link's hidden destination when matching the next visible text node.
+export function afterLink(text, cursor) {
+  if (text.startsWith('][', cursor)) {
+    const end = text.indexOf(']', cursor + 2);
+    if (end >= 0) return end + 1;
+  } else if (text.startsWith('](', cursor)) {
+    let depth = 1;
+    for (let i = cursor + 2; i < text.length; i++) {
+      if (text[i] === '(') depth++;
+      if (text[i] === ')' && --depth === 0) return i + 1;
+    }
+  }
+  return cursor;
+}
+
+const runCache = new WeakMap();
+export function resetInlineMap(root) { runCache.delete(root); }
+const delimiters = {
+  STRONG: ['**', '__'], EM: ['*', '_'], S: ['~~'], SUB: ['~'], SUP: ['^'], MARK: ['=='],
+};
+export function inlineRuns(root, raw) {
+  const cached = runCache.get(root);
+  if (cached?.raw === raw) return cached.entries;
+  const { text, offsets } = decodeRun(raw);
+  const found = [], spans = new WeakMap();
+  let lines;
+  let cursor = 0;
+  function visit(node) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.matches('textarea,.katex,[role="checkbox"]')) return;
+      if (node.classList.contains('inline-mark-source')) {
+        const start = Number(node.dataset.sourceStart);
+        const value = node.textContent;
+        const boundaries = [start];
+        let end = start;
+        for (let i = 0; i < value.length; i++) {
+          end += value[i] === '\n' && raw.startsWith('\r\n', end) ? 2 : 1;
+          boundaries.push(end);
+        }
+        if (node.firstChild) found.push({ node: node.firstChild, start, end, boundaries });
+        while (cursor < text.length && offsets[cursor] < end) cursor++;
+        return;
+      }
+      if (node.matches('h1,h2,h3,h4,h5,h6,p')) {
+        cursor += /^(?:[ \t]*>[ \t]?)+/.exec(text.slice(cursor))?.[0].length || 0;
+        if (node.tagName !== 'P') cursor += /^[ \t]*#{1,6}(?:[ \t]+|$)/.exec(text.slice(cursor))?.[0].length || 0;
+      }
+      const first = cursor;
+      const html = text[cursor] === '<' && new RegExp('^<' + node.tagName + '(?:\\s[^>]*)?>', 'i').exec(text.slice(cursor));
+      let marker = '', close = '';
+      if (html) { cursor += html[0].length; close = '</' + node.tagName.toLowerCase() + '>'; }
+      else if (node.matches('a') && text[cursor] === '[') { cursor++; close = ']'; }
+      else if (node.matches('code') && !node.closest('pre')) {
+        marker = /^`+/.exec(text.slice(cursor))?.[0] || '';
+      } else marker = delimiters[node.tagName]?.find(m => text.startsWith(m, cursor)) || '';
+      if (marker) { cursor += marker.length; close = marker; }
+      const inner = cursor;
+      let atom = true;
+      if (marker && node.tagName === 'CODE' && node.firstChild?.nodeType === Node.TEXT_NODE) {
+        // CommonMark code spans normalize line endings and trim a padding
+        // space, but preserve literal escapes, entities and all other text.
+        const first = offsets[cursor], source = raw.slice(first);
+        const width = new RegExp('(?<!`)`{' + marker.length + '}(?!`)').exec(source)?.index;
+        if (width != null) {
+          const body = source.slice(0, width);
+          const positions = [first];
+          for (let i = 0; i < body.length;) {
+            i += body.startsWith('\r\n', i) ? 2 : 1;
+            positions.push(first + i);
+          }
+          const flat = body.replace(/\r\n|\r|\n/g, ' ');
+          const padded = flat.startsWith(' ') && flat.endsWith(' ') && /[^ ]/.test(flat);
+          const begin = padded ? 1 : 0;
+          if (flat.slice(begin, padded ? -1 : undefined) === node.textContent) {
+            const boundaries = positions.slice(begin, begin + node.textContent.length + 1);
+            found.push({ node: node.firstChild, start: boundaries[0], end: boundaries.at(-1), boundaries });
+          }
+          while (cursor < text.length && offsets[cursor] < first + width) cursor++;
+        }
+        atom = false;
+      } else if (node.matches('img')) {
+        const close = text.indexOf(']', cursor + 2);
+        if (!html && text.startsWith('![', cursor) && close >= 0) cursor = Math.max(close + 1, afterLink(text, close));
+      } else if (node.matches('eq,eqn')) {
+        const tex = node.dataset.tex;
+        // Search the raw source, since TeX backslashes are not Markdown escapes.
+        const at = tex && raw.indexOf(tex, offsets[cursor]);
+        if (typeof at === 'number' && at >= 0) {
+          const end = at + tex.length;
+          while (cursor < text.length && offsets[cursor] < end) cursor++;
+        }
+        cursor += /^(?:\s*\$\$|\$|\)|\])/.exec(text.slice(cursor))?.[0].length || 0;
+      } else if (node.matches('hr[data-rule-line]')) {
+        // A quote or list can own text on both sides of the rule. Resume the
+        // source map at its actual line end, including container prefixes.
+        lines ??= lineOffsets(raw);
+        const line = Number(node.dataset.ruleLine) - Number(root.dataset.sourceLine || 0);
+        const end = lines[line + 1] ?? raw.length;
+        while (cursor < text.length && offsets[cursor] < end) cursor++;
+      } else if (node.matches('.toc,hr,.metadata,.graphic-preview')) {
+        if (node.parentElement === root || root.childElementCount === 1) cursor = text.length;
+      } else {
+        atom = false;
+        for (const child of node.childNodes) visit(child);
+      }
+      const insideEnd = cursor;
+      if (close === ']') cursor = Math.max(cursor + Number(text[cursor] === ']'), afterLink(text, cursor));
+      else if (close && text.slice(cursor, cursor + close.length).toLowerCase() === close) cursor += close.length;
+      spans.set(node, { first: offsets[first], inner: offsets[inner], insideEnd: offsets[insideEnd], last: offsets[cursor], atom });
+      return;
+    }
+    if (!node.data || (node.data === '\n' && node.parentElement.matches('section,blockquote,ul,ol,li,div'))) return;
+    // A soft break in a quote has a visible newline but no visible quote prefix.
+    let boundaries = [], next = cursor;
+    for (const chunk of node.data.match(/[^\n]+|\n/g) || []) {
+      const start = text.indexOf(chunk, next);
+      if (start < 0) { boundaries = []; break; }
+      boundaries.pop();
+      next = start + chunk.length;
+      for (let i = start; i <= next; i++) boundaries.push(offsets[i]);
+    }
+    if (!boundaries.length) return;
+    cursor = next;
+    found.push({ node, start: boundaries[0], end: boundaries.at(-1), boundaries });
+  }
+  for (const child of root.childNodes) visit(child);
+  runCache.set(root, { raw, entries: found, spans });
+  return found;
+}
+
+export function inlineSpan(root, raw, node) {
+  inlineRuns(root, raw);
+  return runCache.get(root).spans.get(node);
+}
+
+export function inlineHit(root, raw, node, offset) {
+  const entries = inlineRuns(root, raw);
+  const point = entries.find(row => row.node === node);
+  if (!point) return null;
+  return { ...point, position: point.boundaries[Math.min(offset, point.boundaries.length - 1)] };
+}
+
+export function inlineAt(root, raw, rawOffset) {
+  const entries = inlineRuns(root, raw);
+  const entry = entries.find(row => row.start <= rawOffset && row.end >= rawOffset)
+    || entries.find(row => row.start >= rawOffset) || entries.at(-1);
+  return entry ? { ...entry, position: Math.max(entry.start, Math.min(entry.end, rawOffset)) } : null;
+}
+
+export function adjacentInline(root, raw, offset, forward) {
+  const entries = inlineRuns(root, raw);
+  return forward ? entries.find(row => row.start > offset)?.start
+    : entries.findLast(row => row.start < offset)?.end;
+}
