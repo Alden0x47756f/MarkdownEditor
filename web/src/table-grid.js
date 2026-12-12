@@ -52,6 +52,7 @@ function displayWidth(text) {
 export class TableGrid {
   constructor(raw, width, defaultEol, containers) {
     this.width = width;
+    this.listHeader = containers?.includes('LI');
     const physical = [];
     for (const match of raw.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g)) {
       if (!match[0]) continue;
@@ -163,6 +164,9 @@ export class TableGrid {
       while (this.divider.cells.length < this.width) this.divider.cells.push(' --- ');
       header.body = this.divider.body = null;
     }
+    // Without the leading pipe a promoted row can absorb the enclosing
+    // list marker as literal header text and detach the entire table.
+    if (this.listHeader && header !== this.originalHeader && !header.leading) header.body = null;
     const physical = [this.rows[0], this.divider, ...this.rows.slice(1)];
     const raw = physical.map((line, i) => {
       // A list marker belongs to the first physical line, including after a header move.

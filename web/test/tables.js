@@ -163,6 +163,12 @@ export async function checkTableContainers(page, send, snapshot) {
   await page.keyboard.press('Alt+ArrowDown');
   await load(await snapshot());
   assert.deepEqual(await cells.allTextContents(), ['丙', '丁', '1. 甲', '乙']);
+  await load('- | 甲 | 乙 |\r\n  | --- | --- |\n  丙|丁\r  戊|己');
+  await cells.first().click();
+  await page.keyboard.press('Alt+ArrowDown');
+  await load(await snapshot());
+  assert.equal(await page.locator('#paper li table').count(), 1);
+  assert.deepEqual(await cells.allTextContents(), ['丙', '丁', '甲', '乙', '戊', '己']);
   const raw = '> 甲 | 乙\r\n> --- | ---\n> 丙 | 丁\n> 戊 | 己';
   for (const value of ['- 计划', '1. 待办', '> 引用', '# 标题', '~~~', '3.5 kg']) {
     await load(raw);
