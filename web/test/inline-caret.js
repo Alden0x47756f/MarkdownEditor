@@ -117,6 +117,17 @@ export async function checkInlineCaret(page, send, snapshot) {
         assert.equal(await snapshot(), '首行\r\n\r\n\r\n后');
       }
     }
+    for (const [text, shortcut] of [['_中文_', 'Control+i'], ['__中文__', 'Control+b']]) {
+      const original = '开头\r\n\r\n' + text;
+      await load(original);
+      await page.locator('#paper p').first().click();
+      for (const name of ['Control+End', shortcut, shortcut]) await key(name);
+      await cmd('source');
+      await type('后缀');
+      assert.equal(await snapshot(), original + '后缀', 'source input leaves previous underscore delimiters literal');
+      await cmd('undo');
+      assert.equal(await snapshot(), original);
+    }
     for (const [source, style, child] of [
       ['** 中文 **', 'b', 'i'], ['**中文**', 'b', 'i'],
       ['__中文__', 'b', 'i'], ['_中文_', 'i'], ['__word__', 'b']

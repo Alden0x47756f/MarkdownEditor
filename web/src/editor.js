@@ -912,6 +912,7 @@ function relocateDocument(changes, history = []) {
 }
 
 function switchSource(force) {
+  exitedEmphasis = null;
   cancelEmptyPair('mode');
   const [pos, end] = documentPositions();
   sourceMode = force ?? !sourceMode;
