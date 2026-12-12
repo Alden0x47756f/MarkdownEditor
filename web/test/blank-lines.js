@@ -33,14 +33,22 @@ export async function checkBlankLines(page, send, snapshot) {
     assert.equal(await snapshot(), '上文\n\n## <u>开头</u>后', 'an empty format in a heading accepts the first keystroke');
     for (const [prefix, style, marker] of [['> ', 'strike', '~~'], ['> > ', 'bold', '**']]) {
       const text = '上文\n\n' + prefix;
-      await load(text);
+      const after = '\r\n\r\n\r\n下文\r\n\r\n\r\n';
+      await load(text + after);
+      assert.equal(await blanks.count(), 2, 'a quote must not consume the next empty row');
       await page.locator('#paper blockquote').last().click();
       await send({type: 'command', id: style});
       assert.equal(await page.locator('#paper :is(hr,pre)').count(), 0, 'empty quote formatting stays editable');
       await page.keyboard.insertText('字');
       await send({type: 'command', id: style});
       await page.keyboard.insertText('外');
-      assert.equal(await snapshot(), text + marker + '字' + marker + '外');
+      assert.equal(await snapshot(), text + marker + '字' + marker + '外' + after);
+      await load(text + '\r\n'.repeat(5));
+      const rows = await blanks.last().evaluate(e => e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight));
+      assert.ok(Math.abs(rows - 5) < .05, 'an empty quote at EOF keeps every trailing row');
+      await below(false);
+      await page.keyboard.insertText('尾');
+      assert.equal(await snapshot(), text + '\r\n'.repeat(5) + '尾');
     }
     const article = '# 标题\r\n\r\n中间\r\n\r\n**末段**\r\n\r\n\r\n';
     await load(article);

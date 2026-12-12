@@ -627,8 +627,9 @@ export function layout(text, context = {}) {
       }
     }
     let last = group.last;
-    if (context.editableGaps && ['ordered_list_open','bullet_list_open'].includes(tokens[group.begin].type)) {
-      // markdown-it can include trailing blank lines in a list token's map.
+    if (context.editableGaps && ['ordered_list_open','bullet_list_open','blockquote_open'].includes(tokens[group.begin].type)) {
+      // Lists and empty blockquotes may claim the following blank lines.
+      // Give them back to the editor, preserving explicit list continuations.
       while (last > group.first + 1 && !lists.continuationLines.has(last - 1) &&
           !text.slice(offsets[last - 1], offsets[last] ?? text.length).trim()) last--;
     }
