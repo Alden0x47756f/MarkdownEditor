@@ -18,6 +18,7 @@ type request struct {
 	Cursor         int64
 	RelaxedHeaders bool
 	NoMathBrackets bool
+	ExpectedTarget *targetVersion
 }
 
 type reply map[string]any
@@ -60,7 +61,7 @@ func handle(active **document, req request) (reply, error) {
 		err := d.splice(req.Start, req.End, source, req.Limit+int64(len(req.Prefix))+int64(len(req.Suffix)))
 		return d.status(), err
 	case "save":
-		err := d.save(req.Path)
+		err := d.saveExpected(req.Path, req.ExpectedTarget)
 		return d.status(), err
 	case "outline":
 		d.outline.relaxedHeaders = req.RelaxedHeaders

@@ -308,15 +308,6 @@ func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-func (d *document) verifyOriginal() error {
-	info, err := os.Stat(d.path)
-	if err != nil || !os.SameFile(d.opened, info) || info.Size() != d.opened.Size() ||
-		!info.ModTime().Equal(d.opened.ModTime()) {
-		return errors.New("原文件已被移动或被其他程序修改，请另存为以保留编辑内容")
-	}
-	return nil
-}
-
 // Legacy SMB servers may reject replacing a destination with an open reader.
 // Keep an independent copy of the original pieces so a failed retry still
 // permits editing, another save, or Save As.
@@ -343,6 +334,10 @@ func (d *document) detachSnapshot() error {
 }
 
 func (d *document) save(path string) error {
+	return d.saveExpected(path, nil)
+}
+
+func (d *document) saveExpected(path string, expected *targetVersion) error {
 	if path == "" {
 		path = d.path
 	}
@@ -353,14 +348,9 @@ func (d *document) save(path string) error {
 	if err != nil {
 		return err
 	}
-	same := d.original != nil && samePath(path, d.path)
-	if same {
-		if err = d.verifyOriginal(); err != nil {
-			return err
-		}
-		if !d.dirty {
-			return nil
-		}
+	target, err := d.prepareTarget(path, expected)
+	if err != nil || target.original && !d.dirty {
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".mdeditor-save-*")
 	if err != nil {
@@ -409,24 +399,8 @@ func (d *document) save(path string) error {
 	if err != nil {
 		return err
 	}
-	if same {
-		if err = d.verifyOriginal(); err != nil {
-			return err
-		}
-	}
-	if err = replaceFile(tempName, path); err != nil {
-		if !same || !retryWithoutReader(err) {
-			return err
-		}
-		if err = d.detachSnapshot(); err != nil {
-			return err
-		}
-		if err = d.verifyOriginal(); err != nil {
-			return err
-		}
-		if err = os.Rename(tempName, path); err != nil {
-			return err
-		}
+	if err = target.commit(tempName, d); err != nil {
+		return err
 	}
 	committed = true
 	d.releaseSources()

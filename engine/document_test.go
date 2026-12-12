@@ -135,7 +135,7 @@ func TestConflictAndFailedSavePreserveBothVersions(t *testing.T) {
 	if err := os.WriteFile(external, []byte("外部"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := replaceFile(external, path); err != nil {
+	if err := replaceFile(external, path, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.save(""); err == nil || !d.dirty {
