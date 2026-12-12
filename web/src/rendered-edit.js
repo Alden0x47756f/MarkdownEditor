@@ -62,7 +62,7 @@ export class RenderedEdit {
     root.addEventListener('compositionend', e => {
       const pending = this.composition;
       this.composition = null;
-      if (pending) onEdit(pending.start, pending.end, e.data ?? pending.text, true);
+      if (pending) onEdit(pending.start, pending.end, (e.data ?? pending.text) || null, true);
     }, options);
   }
 

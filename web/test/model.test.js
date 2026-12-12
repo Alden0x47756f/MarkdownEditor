@@ -1,6 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DocumentText, lineOffsets, normalize, textareaEdit } from '../src/model.js';
+import { DocumentText, lineOffsets, normalize, replacement, textareaEdit } from '../src/model.js';
+
+test('a replacement never places history carets between UTF-16 halves or CR and LF', () => {
+  assert.deepEqual(replacement('a😀b', 'a😁b'), {start: 1, end: 3, insert: '😁'});
+  assert.deepEqual(replacement('a\r\nb', 'a\nb'), {start: 1, end: 3, insert: '\n'});
+});
+
+test('cancelled composition leaves the redo stack intact', () => {
+  const doc = new DocumentText();
+  doc.load('甲乙');
+  doc.replace(1, 2, '丙');
+  doc.history(false);
+  doc.beginComposition();
+  doc.replace(1, 2, 'p');
+  doc.replace(1, 2, 'pin');
+  doc.endComposition(false);
+  assert.equal(doc.text, '甲乙');
+  assert.equal(doc.history(false), null);
+  assert.equal(doc.history(true), 2);
+  assert.equal(doc.text, '甲丙');
+});
 
 test('edits preserve original mixed line endings and UTF-16 surrogate pairs', () => {
   const file = '第一行\r\n第二😀\n第三行\r结尾';

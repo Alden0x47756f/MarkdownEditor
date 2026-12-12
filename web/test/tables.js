@@ -249,6 +249,8 @@ async function checkTableTools(page, send, snapshot) {
     await page.getByRole('menuitem', { name, exact: true }).click();
   };
   const command = id => send({ type: 'command', id });
+  // A previous test may leave the pointer over the incoming table.
+  await page.mouse.move(1, 1);
   await load(prefix + raw + suffix);
   assert.equal(await tools.count(), 0);
   await cell(1,1).hover();

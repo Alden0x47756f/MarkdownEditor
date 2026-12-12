@@ -41,6 +41,7 @@ let viewport = null;
 let model;
 let context = {};
 let active = null;
+let composingField = null;
 let lastPosition = 0;
 let outlineTimer;
 let lastOutline = '';
@@ -120,6 +121,10 @@ function section(block, index) {
 }
 
 function redraw(typingPosition) {
+  if (composingField) {
+    doc.endComposition();
+    composingField = null;
+  }
   tableTools.clear();
   active?.rich?.dispose();
   active = null;
@@ -211,6 +216,24 @@ function syncInput(event, retainLineEndings = false) {
 }
 source.addEventListener('input', syncInput);
 
+document.addEventListener('compositionstart', e => {
+  if (readOnly || e.target !== area()) return;
+  composingField = { input: e.target, start: selectedPosition(), end: selectedPosition(true) };
+  doc.beginComposition();
+});
+document.addEventListener('compositionend', e => {
+  if (e.target !== composingField?.input) return;
+  const { start, end } = composingField;
+  composingField = null;
+  doc.endComposition(e.data !== '');
+  if (e.data === '') {
+    const scroll = source.scrollTop;
+    editAt(start, end);
+    if (sourceMode) source.scrollTop = scroll;
+    changed();
+  }
+});
+
 function setCaret(input, raw, rawPos, selectEnd = rawPos) {
   input.focus({ preventScroll: true });
   input.setSelectionRange(normalize(raw.slice(0, rawPos)).length, normalize(raw.slice(0, selectEnd)).length);
@@ -295,6 +318,12 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
     if (active?.rich !== rich || readOnly) return;
     const raw = rich.raw;
     const a = rawIndex(raw, first), b = rawIndex(raw, last);
+    if (composition && text === null) {
+      // The browser already removed the temporary composition from the DOM.
+      // Restore the original selection without committing a delete operation.
+      editAt(start + a, start + b, true);
+      return;
+    }
     const eol = raw.slice(a, b).match(/\r\n|\r|\n/)?.[0] || raw.slice(b).match(/\r\n|\r|\n/)?.[0] || doc.eol;
     const insert = active.markCell ? encodeCellText(text) : normalize(text).replace(/\n/g, eol);
     const edit = rich.replacement(a, b, insert);
@@ -684,15 +713,24 @@ function editAt(position, selectionEnd = position, typing = false) {
 }
 
 function switchSource(force) {
-  const pos = selectedPosition();
+  let pos = selectedPosition(), end = selectedPosition(true);
+  const selection = getSelection();
+  if (!sourceMode && !selection.isCollapsed && selection.rangeCount && active?.rich?.root !== paper) {
+    const range = selection.getRangeAt(0);
+    if (paper.contains(range.commonAncestorContainer) && document.activeElement !== area()) {
+      pos = documentSelectionEdge(range.startContainer, range.startOffset, false)?.position ?? pos;
+      end = documentSelectionEdge(range.endContainer, range.endOffset, true)?.position ?? end;
+    }
+  }
   sourceMode = force ?? !sourceMode;
   redraw();
   send('mode', { source: sourceMode });
   if (sourceMode) {
-    setCaret(source, doc.text, pos);
-    gotoSourcePosition(pos);
+    gotoSourcePosition(pos, end);
   } else {
-    paper.focus({ preventScroll: true });
+    if (readOnly || editorOptions.revealMarkupOnFocus) paper.focus({ preventScroll: true });
+    else if (!pos && end && end === doc.text.length) command('selectAll');
+    else editAt(pos, end);
     scrollBlock(pos);
   }
   lastPosition = pos;
@@ -703,9 +741,9 @@ function scrollBlock(pos) {
   if (i >= 0) paper.children[i].scrollIntoView({ block: 'center' });
 }
 
-function gotoSourcePosition(pos) {
+function gotoSourcePosition(pos, end = pos) {
   const caret = normalize(doc.text.slice(0, pos)).length;
-  source.setSelectionRange(caret, caret);
+  source.setSelectionRange(caret, end === pos ? caret : normalize(doc.text.slice(0, end)).length);
   source.focus({ preventScroll: true });
   if (source.scrollHeight <= source.clientHeight) return;
   // Textareas expose a character selection but no caret geometry. A width-

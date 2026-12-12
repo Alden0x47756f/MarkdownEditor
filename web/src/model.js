@@ -30,6 +30,10 @@ export function replacement(before, after) {
   let b = after.length;
   while (prefix < a && prefix < b && before[prefix] === after[prefix]) prefix++;
   while (a > prefix && b > prefix && before[a - 1] === after[b - 1]) { a--; b--; }
+  const split = (text, i) => i > 0 && i < text.length &&
+    /^(?:\r\n|[\uD800-\uDBFF][\uDC00-\uDFFF])$/.test(text.slice(i - 1, i + 1));
+  if (split(before, prefix) || split(after, prefix)) prefix--;
+  if (split(before, a) || split(after, b)) { a++; b++; }
   return { start: prefix, end: a, insert: after.slice(prefix, b) };
 }
 
@@ -52,22 +56,42 @@ export class DocumentText {
     this.undoStack = [];
     this.redoStack = [];
     this.historySize = 0;
+    this.beforeComposition = null;
+  }
+  // Native input events expose the current candidate to snapshot requests.
+  // Only the final choice belongs in history. Cancellation must not erase
+  // a selection or invalidate an existing redo branch.
+  beginComposition() {
+    this.beforeComposition = this.text;
+  }
+  endComposition(accept = true) {
+    const before = this.beforeComposition;
+    if (before === null) return;
+    this.beforeComposition = null;
+    if (!accept) { this.text = before; return; }
+    if (before !== this.text) {
+      const { start, end, insert } = replacement(before, this.text);
+      this.record(start, before.slice(start, end), insert);
+    }
   }
   replace(start, end, insert) {
     const removed = this.text.slice(start, end);
     if (removed === insert) return false;
-    const edit = { start, removed, insert };
     this.text = this.text.slice(0, start) + insert + this.text.slice(end);
-    this.undoStack.push(edit);
+    if (this.beforeComposition === null) this.record(start, removed, insert);
+    return true;
+  }
+  record(start, removed, insert) {
+    this.undoStack.push({ start, removed, insert });
     this.historySize += removed.length + insert.length;
     this.redoStack.length = 0;
     while (this.undoStack.length > 1 && (this.undoStack.length > 1200 || this.historySize > 4 * 1024 * 1024)) {
       const old = this.undoStack.shift();
       this.historySize -= old.removed.length + old.insert.length;
     }
-    return true;
   }
   history(redo) {
+    this.endComposition();
     const edit = (redo ? this.redoStack : this.undoStack).pop();
     if (!edit) return null;
     (redo ? this.undoStack : this.redoStack).push(edit);
