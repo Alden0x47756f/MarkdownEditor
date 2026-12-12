@@ -69,8 +69,67 @@ export async function checkSelectionDeletion(page, send, snapshot) {
   await page.keyboard.press('Backspace');
   assert.equal(await snapshot(), '前文  后文');
   console.log('Passed forward/reverse list selections, cross-block cut and deletion, formatting boundaries, caret and undo.');
+  await checkSelectionReplacement(page, send, snapshot, point, drag);
   await checkTableSelectionDeletion(page, send, snapshot, point, drag);
   await page.setViewportSize({width: 1100, height: 800});
+}
+
+async function checkSelectionReplacement(page, send, snapshot, point, drag) {
+  const examples = [
+    ['前文\r\n\r\nABCDEF\r\n\r\nUVWXYZ', 'ABCDEF', 'UVWXYZ', '前文\r\n\r\nA@Z'],
+    ['- 前文\n- ABCDEF\n- UVWXYZ', 'ABCDEF', 'UVWXYZ', '- 前文\n- A@Z'],
+    ['前文\n\n| 列 |\n| --- |\n| ab**cd**ef |', 'ab', 'ef', '前文\n\n| 列 |\n| --- |\n| a@f |'],
+  ];
+  const session = await page.context().newCDPSession(page);
+  try {
+    for (const [text, first, last, expected] of examples) {
+      for (const [action, insert] of [['key', 'x'], ['paste', '替换'], ['ime', '拼音'], ['text', '续']]) {
+        await send({ type: 'load', text });
+        await page.mouse.click(...await point('前文', 1));
+        const a = await point(first, 1), b = await point(last, last.length - 1);
+        if (action === 'paste' || action === 'ime') await drag(b, a);
+        else await drag(a, b);
+        if (action === 'paste') {
+          await page.evaluate(value => {
+            const clipboardData = new DataTransfer();
+            clipboardData.setData('text/plain', value);
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+          }, insert);
+        } else if (action === 'ime') {
+          await session.send('Input.imeSetComposition', { text: insert, selectionStart: 2, selectionEnd: 2 });
+          await session.send('Input.insertText', { text: insert });
+        } else if (action === 'key') await page.keyboard.press(insert);
+        else await page.keyboard.insertText(insert);
+        assert.equal(await snapshot(), expected.replace('@', insert), action + ' replaces the visible selection');
+        await send({ type: 'command', id: 'undo' });
+        assert.equal(await snapshot(), text);
+      }
+    }
+    const marked = '前文 **apple** 尾\r\n\r\n- 一\r\n- \x60Bravo\x60 后文';
+    for (const action of ['cancel', 'commit', 'Enter']) {
+      await send({ type: 'load', text: marked });
+      await drag(await point('apple', 2), await point('Bravo', 3));
+      if (action === 'Enter') {
+        await page.keyboard.press('Enter');
+        assert.equal(await snapshot(), '前文 **ap**\r\n\x60vo\x60 后文');
+      } else {
+        const compose = text => session.send('Input.imeSetComposition', {
+          text, selectionStart: text.length, selectionEnd: text.length
+        });
+        await compose('pin');
+        assert.equal(await snapshot(), '前文 **appin**\x60vo\x60 后文');
+        if (action === 'cancel') {
+          await compose('');
+          assert.equal(await snapshot(), marked);
+          await page.keyboard.insertText('拼');
+        } else await session.send('Input.insertText', { text: '拼' });
+        assert.equal(await snapshot(), '前文 **ap拼**\x60vo\x60 后文');
+      }
+      await send({ type: 'command', id: 'undo' });
+      assert.equal(await snapshot(), marked);
+    }
+  } finally { await session.detach(); }
+  console.log('Passed typing, pasting and IME over a drag selection outside the previous editing host.');
 }
 
 async function checkTableSelectionDeletion(page, send, snapshot, point, drag) {

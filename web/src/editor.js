@@ -174,6 +174,7 @@ function redraw(typingPosition, localEdit = false) {
   tableTools.clear();
   active?.rich?.dispose();
   active = null;
+  resetInlineMap(paper);
   const editableGaps = !readOnly && !sourceMode && !editorOptions.revealMarkupOnFocus;
   model = layout(doc.text, { ...context, windowSyntax, editableGaps, typingPosition });
   if (editableGaps && doc.text) model.blocks = withBlankLines(model);
@@ -381,6 +382,7 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
       // The browser already removed the temporary composition from the DOM.
       // Restore the original selection without committing a delete operation.
       editAt(start + a, start + b, true);
+      if (active?.rich && active.start === start) active.rich.drag = rich.drag;
       return;
     }
     const eol = raw.slice(a, b).match(/\r\n|\r|\n/)?.[0] || raw.slice(b).match(/\r\n|\r|\n/)?.[0] || doc.eol;
@@ -431,8 +433,19 @@ function fencedRegion(pos) {
 }
 
 function activateCell(cell, pos, end = pos) {
+  const index = Number(cell.closest('.block').dataset.index);
+  if (end > pos) {
+    const field = cellSource(model, cell);
+    const hit = inlineAt(cell, field.raw, pos - field.start);
+    if (!hit || pos < field.start + hit.start || end > field.start + hit.end) {
+      activateRendered(field.start, field.start + field.raw.length, cell, pos, end, index);
+      cell.setAttribute('aria-label', '编辑单元格');
+      active.markCell = cell;
+      return;
+    }
+  }
   const region = cellRegion(model, cell, pos);
-  activate(region.start, region.end, region.slot, pos, end, Number(cell.closest('.block').dataset.index), null, region);
+  activate(region.start, region.end, region.slot, pos, end, index, null, region);
 }
 
 // Restore the edited run before moving to another cell. Walking a clean
@@ -1049,6 +1062,33 @@ let linkPress;
 paper.addEventListener('mousedown', e => {
   linkPress = e.button === 0 && e.target.closest('a[href]') ? { x: e.clientX, y: e.clientY } : null;
   if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
+});
+// A drag can start in a rendered paragraph while an unrelated textarea or
+// paragraph is still the editing host. Give the new selection an input target
+// before Chromium dispatches typing, paste or the first IME composition.
+document.addEventListener('mouseup', e => {
+  if (e.button !== 0 || sourceMode || readOnly || editorOptions.revealMarkupOnFocus ||
+      composingField || active?.rich?.composition || document.activeElement === area()) return;
+  const selection = getSelection();
+  if (selection.isCollapsed || !selection.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  if (!paper.contains(range.commonAncestorContainer) || active?.rich?.root.contains(range.commonAncestorContainer) ||
+      tableSelectionPlan()) return;
+  const left = documentSelectionEdge(range.startContainer, range.startOffset, false);
+  const right = documentSelectionEdge(range.endContainer, range.endOffset, true);
+  if (!left || !right || right.position <= left.position) return;
+  const backwards = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
+  editAt(left.position, right.position);
+  if (active?.rich && left.root !== right.root) {
+    // A list prefix belongs to its item, not to the first inline mark.
+    // Keep the original per-item maps for both ends, even for IME commits.
+    const relative = edge => ({ ...edge, position: edge.position - active.start, base: edge.base - active.start });
+    active.rich.drag = { left: relative(left), right: relative(right) };
+  }
+  if (backwards && active?.rich && !selection.isCollapsed) {
+    const next = selection.getRangeAt(0);
+    selection.setBaseAndExtent(next.endContainer, next.endOffset, next.startContainer, next.startOffset);
+  }
 });
 paper.addEventListener('auxclick', e => {
   if (e.button === 1 && e.target.closest('a[href]')) e.preventDefault();

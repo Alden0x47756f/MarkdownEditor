@@ -26,6 +26,13 @@ export function joinedSelection(left, right, text) {
     if (last === right.base + span.insideEnd) last = right.base + span.last;
     else opening = right.raw.slice(span.first, span.inner) + opening;
   }
+  // Close the surviving left run on its own line. Placing its delimiters
+  // after a paragraph break exposes the markup instead.
+  const lineBreak = text.search(/[\r\n]/);
+  if (closing && lineBreak >= 0) {
+    text = text.slice(0, lineBreak) + closing + text.slice(lineBreak);
+    closing = '';
+  }
   return { first, last, insert: text + closing + opening, caret: first + text.length };
 }
 
@@ -150,6 +157,8 @@ export class RenderedEdit {
   // Keep the formatting of the surviving parts, using the actual spelling
   // (including link destinations and HTML tags) from the original document.
   replacement(first, last, text) {
+    if (this.drag && first === this.drag.left.position && last === this.drag.right.position)
+      return joinedSelection(this.drag.left, this.drag.right, text);
     if (!text && first < last && this.mark) {
       const origin = Number(this.mark.dataset.sourceStart);
       const raw = this.raw.slice(origin);
@@ -257,6 +266,7 @@ export class RenderedEdit {
   snapshot(draft = this.composition?.text) {
     if (!this.composition) return this.raw;
     const { start, end } = this.composition;
-    return this.raw.slice(0, rawIndex(this.raw, start)) + draft + this.raw.slice(rawIndex(this.raw, end));
+    const edit = this.replacement(rawIndex(this.raw, start), rawIndex(this.raw, end), draft);
+    return this.raw.slice(0, edit.first) + edit.insert + this.raw.slice(edit.last);
   }
 }
