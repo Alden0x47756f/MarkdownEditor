@@ -23,7 +23,7 @@ internal sealed class HtmlExportFile : IDisposable
     public async Task Append(EditorBrowser browser)
     {
         try {
-            var message = await browser.RequestAsync("exportHtml", "htmlReady", new Uri(destination).AbsoluteUri);
+            var message = await browser.RequestAsync("exportHtml", "htmlReady", ImageReferences.LocalUrl(destination));
             if (message.TryGetProperty("error", out var error)) throw new IOException("HTML 导出失败：" + error.GetString());
             await writer.WriteLineAsync(message.GetProperty("html").GetString());
         } finally { browser.Send(new { type = "exportEnd" }); }

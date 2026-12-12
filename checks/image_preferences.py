@@ -108,11 +108,16 @@ def run(exe, root):
         with session(exe, root / "named", {"ImageAction":"named", "DotImagePaths":True}) as (doc, js):
             bitmap(js, "图 (1)%20.png", "<./设计.assets/图 (1)%2520.png>")
             bitmap(js, "图 (1)%20.png", "<./设计.assets/图 (1)%2520-1.png>")
+            bitmap(js, "图&copy;.png", "./设计.assets/图&amp;copy;.png")
             remote(js, origin + "/ref.png", origin + "/ref.png")
+            url = origin + "/A%20B&copy;.png?x=%23&y=%25"
+            remote(js, url, url.replace("&copy;", "&amp;copy;"))
             save(doc, js, "![](" + origin + "/ref.png)")
-            rendered(js, 3)
+            rendered(js, 5)
+            assert js("[...document.querySelectorAll('#paper img')].at(-1)?.dataset.originalSrc") == url
             assert (doc.parent / "设计.assets/图 (1)%20.png").read_bytes() == PNG
             assert (doc.parent / "设计.assets/图 (1)%20-1.png").read_bytes() == PNG
+            assert (doc.parent / "设计.assets/图&copy;.png").read_bytes() == PNG
             assert not (doc.parent / "设计.assets/ref.png").exists()
         with session(exe, root / "legacy", {"ImageFolder":"媒体", "ApplyRemoteImageRule":True,
                                             "RelativeImagePaths":False, "EscapeImageUrls":True}) as (doc, js):

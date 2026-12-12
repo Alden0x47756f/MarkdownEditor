@@ -18,7 +18,7 @@ internal static class LargeDocumentOutput
         var browser = new EditorBrowser
         {
             Dock = DockStyle.Fill, BaseDirectory = Path.GetDirectoryName(currentPath) ?? "",
-            DocumentUrl = Path.IsPathFullyQualified(currentPath) ? new Uri(currentPath).AbsoluteUri : null
+            DocumentUrl = Path.IsPathFullyQualified(currentPath) ? ImageReferences.LocalUrl(currentPath) : null
         };
         browser.SetTheme(theme, nightMode);
         browser.SetPreferences(settings, forPrint: true);

@@ -159,15 +159,20 @@ internal static partial class ImageInsertion
     {
         string full = Path.GetFullPath(filename);
         string path = settings.RelativeImagePaths && directory.Length > 0 ? Path.GetRelativePath(directory, full) : full;
-        string FormatSegment(string s) => settings.EscapeImageUrls ? Uri.EscapeDataString(s) : s.Replace("%", "%25").Replace("#", "%23");
-        bool absolute = Path.IsPathFullyQualified(path);
-        string[] parts = path.Replace('\\', '/').Split('/');
-        // URI path segments and the drive letter have different escaping rules.
-        string formatted = string.Join("/", parts.Select((part, i) => absolute && i == 0 && part.EndsWith(':') ? part : FormatSegment(part)));
-        if (absolute) formatted = formatted.StartsWith("//", StringComparison.Ordinal) ? "file:" + formatted : "file:///" + formatted;
-        else if (settings.DotImagePaths && !formatted.StartsWith("../", StringComparison.Ordinal)) formatted = "./" + formatted;
+        string formatted = ImageReferences.LocalUrl(path, settings.EscapeImageUrls);
+        if (settings.DotImagePaths && !Path.IsPathFullyQualified(path) && !formatted.StartsWith("../", StringComparison.Ordinal))
+            formatted = "./" + formatted;
         return MarkdownDestination(formatted);
     }
 
-    static string MarkdownDestination(string value) => value.Any(c => char.IsWhiteSpace(c) || c is '(' or ')') ? "<" + value + ">" : value;
+    // A literal "&copy;" in a filename or URL would otherwise become "©".
+    // Protect just the entity prefix, leaving query separators and % escapes alone.
+    [GeneratedRegex(@"&(?=(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});)")]
+    private static partial Regex EntityPrefix();
+
+    static string MarkdownDestination(string value)
+    {
+        value = EntityPrefix().Replace(value, "&amp;");
+        return value.Any(c => char.IsWhiteSpace(c) || c is '(' or ')') ? "<" + value + ">" : value;
+    }
 }

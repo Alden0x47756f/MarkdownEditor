@@ -245,7 +245,7 @@ internal sealed partial class MainForm : Form
         if(changed!=dirty){dirty=changed;UpdateState();}
     }
     string NameOfDocument()=>string.IsNullOrEmpty(currentPath)?"未命名.md":Path.GetFileName(currentPath);
-    string? DocumentUrl()=>BaseDirectory.Length>0?new Uri(Path.Combine(BaseDirectory,NameOfDocument())).AbsoluteUri:null;
+    string? DocumentUrl()=>BaseDirectory.Length>0?ImageReferences.LocalUrl(Path.Combine(BaseDirectory,NameOfDocument())):null;
     void UpdateState()
     {
         Text=(dirty?"● ":"")+NameOfDocument()+"  ·  "+Program.ProductName;

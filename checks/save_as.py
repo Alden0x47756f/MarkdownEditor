@@ -2,6 +2,7 @@
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 from pywinauto import Desktop
 import win32con
@@ -10,6 +11,68 @@ import win32gui
 from appearance_window import editor, webpage
 from image_preferences import PNG
 from large_window import dialog_button, wait_for, wait_saved, windows
+
+
+def save_dialog(pid, title, target):
+    dialog = wait_for(lambda: next((h for h in windows(pid) if win32gui.IsWindowVisible(h)
+                                   and win32gui.GetWindowText(h) == title), 0))
+    ui = Desktop(backend="uia").window(handle=dialog)
+    field = wait_for(lambda: next((c.handle for c in ui.descendants(control_type="Edit")
+                                  if c.element_info.name == "文件名"), 0))
+    win32gui.SendMessage(field, win32con.WM_SETTEXT, 0, str(target))
+    win32gui.PostMessage(wait_for(lambda: dialog_button(pid, title, "保存")), win32con.BM_CLICK, 0, 0)
+
+
+def save_as(js, root, pid, target):
+    js("chrome.webview.postMessage({type:'requestCommand',id:'saveAs'})")
+    save_dialog(pid, "另存为", target)
+    wait_for(lambda: target.name in win32gui.GetWindowText(root))
+
+
+def check_references(exe, folder):
+    source = folder / "原稿 (A) #%20" / "说明.md"
+    target = folder / "新目录%41" / "新副本.md"
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir()
+    name = "插图 (1)#%.png"
+    (source.parent / name).write_bytes(PNG)
+    (source.parent / "a.png").write_bytes(PNG)
+    path = "插图 (1)%23%25.png"
+    prefix = "../" + quote(source.parent.name) + "/"
+
+    def document(moved):
+        image = prefix + quote(name) if moved else path
+        simple = (prefix if moved else "") + "a.png"
+        return ("---\ntitle: '![example](a.png)'\r\n---\r\n\r\n"
+                "😀 ![图][ref] ![图][ref] ![pic][b]\n\n"
+                f"[ref]:\r\n  <{image}> \"题注\"\r\n"
+                f"[b]:\n   {simple}\n\n"
+                f"> ![内嵌](<{image}> \"引用\")\r\n\r\n"
+                f"<img src='{simple}' alt='图'>\r\n\r\n"
+                f"![参数]({simple}\\?v=1\\)) ![锚点]({simple}&#35;pic) ![坏图](missing%00.png)\r\n\r\n"
+                "[本地文档](file.txt)\n\n"
+                "~~~markdown\n![示例](a.png)\n~~~\r\n\r\n"
+                "行内示例 `![示例](a.png)` 保留。\r\n").encode("utf-8-sig")
+
+    source.write_bytes(document(False))
+    with editor(exe, source, folder / "profile") as (root, pid, port), webpage(port) as js:
+        def loaded():
+            return js("[...document.querySelectorAll('#paper img')].filter(i=>i.complete && i.naturalWidth===1).length") == 7
+
+        wait_for(loaded)
+        # Literal %20 in a folder name must survive conversion to a file URL.
+        export = target.with_suffix(".html")
+        js("chrome.webview.postMessage({type:'requestCommand',id:'html'})")
+        save_dialog(pid, "导出 HTML", export)
+        wait_for(lambda: export.exists() and export.stat().st_size)
+        html = export.read_text(encoding="utf-8")
+        assert f'src="{prefix}a.png"' in html and f'href="{prefix}file.txt"' in html, html
+        save_as(js, root, pid, target)
+        assert target.read_bytes() == document(True), target.read_bytes()
+        assert source.read_bytes() == document(False)
+        wait_for(lambda: js("document.querySelector('#paper img')?.dataset.originalSrc") == prefix + quote(name))
+        wait_for(loaded)
+    print("PASS Save As preserves multiline image references, code, BOM, mixed newlines and local image targets.")
 
 
 def check(exe, folder, with_image):
@@ -55,15 +118,7 @@ def check(exe, folder, with_image):
             wait_for(lambda: caret("甲乙", 1) and not modified())
             command("redo")
             wait_for(lambda: caret("甲编辑乙", 3) and modified())
-        command("saveAs")
-        dialog = wait_for(lambda: next((h for h in windows(pid) if win32gui.IsWindowVisible(h)
-                                       and win32gui.GetWindowText(h) == "另存为"), 0))
-        ui = Desktop(backend="uia").window(handle=dialog)
-        field = wait_for(lambda: next((c.handle for c in ui.descendants(control_type="Edit")
-                                      if c.element_info.name == "文件名"), 0))
-        win32gui.SendMessage(field, win32con.WM_SETTEXT, 0, str(target))
-        win32gui.PostMessage(wait_for(lambda: dialog_button(pid, "另存为", "保存")), win32con.BM_CLICK, 0, 0)
-        wait_for(lambda: target.name in win32gui.GetWindowText(root))
+        save_as(js, root, pid, target)
         adjusted = prefix.replace("a.png", "../a.png")
         assert target.read_bytes() == (adjusted + "甲编辑乙\r\n\r\n后文").encode()
         if with_image:
@@ -93,5 +148,6 @@ def check(exe, folder, with_image):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="markdowneditor-save-as-", ignore_cleanup_errors=True) as tmp:
+        check_references(Path(sys.argv[1]).resolve(), Path(tmp) / "references")
         for images in (False, True):
             check(Path(sys.argv[1]).resolve(), Path(tmp) / str(images), images)
