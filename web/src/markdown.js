@@ -40,7 +40,7 @@ md.use(sub).use(sup).use(mark);
 md.block.ruler.before('table', 'typing_prefix', (state, line, end, silent) => {
   if (line !== state.env.typingLine || state.level !== 0) return false;
   const text = state.src.slice(state.bMarks[line], state.eMarks[line]);
-  if (!/^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6}|\*{3,}|-{3,}|_{3,}|\x60{3,}[^\x60]*|~{3,}.*|\[\]\(\)|<u><\/u>)$/.test(text)) return false;
+  if (!/^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6}|\*(?:[ \t]*\*)+[ \t]*|-{3,}|_{3,}|\x60{3,}[^\x60]*|~{3,}.*|\[\]\(\)|<u><\/u>)$/.test(text)) return false;
   if (silent) return true;
   const token = state.push('typing_prefix', 'p', 0);
   token.map = [line, line + 1];
@@ -467,7 +467,7 @@ export function inlineLinkEnd(raw, start, image) {
 // Source ranges which can accept an inline style. Token maps exclude things
 // like fence contents, Setext underlines and table delimiters. The original
 // offsets retain CRLF and the indentation of quoted and nested list items.
-export function textLineRanges(text, first, last) {
+export function textLineRanges(text, first, last, groupMarks = false) {
   const offsets = lineOffsets(text);
   const tokens = md.parse(text, {});
   const ranges = [];
@@ -477,6 +477,11 @@ export function textLineRanges(text, first, last) {
     const [line, after] = token.map;
     if (offsets[line] >= last || offsets[after] <= first || /^\[toc\]$/i.test(token.content.trim())) continue;
     const rows = token.content.split('\n');
+    // Shift+Enter can leave a single pair of delimiters around multiple
+    // physical lines. Such a pair must be toggled in its paragraph context.
+    const joined = groupMarks && rows.length > 1 && token.children.some(t =>
+      t.level > 0 && (t.type === 'softbreak' || t.type === 'hardbreak'));
+    let group;
     for (let n = line; n < after; n++) {
       const source = text.slice(offsets[n], contentEnd(text, offsets[n], offsets[n + 1]));
       let body = rows[n - line]?.trim();
@@ -487,8 +492,13 @@ export function textLineRanges(text, first, last) {
       if (index < 0) continue;
       const start = offsets[n] + index;
       const a = Math.max(first, start), b = Math.min(last, start + body.length);
-      if (a < b) ranges.push([a, b]);
+      if (joined) {
+        if (!group) group = [a, b, start, start + body.length];
+        group[1] = b;
+        group[3] = start + body.length;
+      } else if (a < b) ranges.push([a, b]);
     }
+    if (group && group[0] < group[1]) ranges.push(group);
   }
   return ranges;
 }

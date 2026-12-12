@@ -114,7 +114,7 @@ export class DocumentText {
       this.record(start, before.slice(start, end), insert);
     }
   }
-  replace(start, end, insert) {
+  replace(start, end, insert, afterCaret = 0) {
     const removed = this.text.slice(start, end);
     if (removed === insert) return false;
     // The two sides are complete lines, even when removing the text between
@@ -123,7 +123,7 @@ export class DocumentText {
     if (this.text[start - 1] === '\r' && insert.startsWith('\n')) insert = '\n' + insert;
     if ((insert.at(-1) ?? this.text[start - 1]) === '\r' && this.text[end] === '\n') insert += '\n';
     this.text = this.text.slice(0, start) + insert + this.text.slice(end);
-    if (this.beforeComposition === null) this.record(start, removed, insert);
+    if (this.beforeComposition === null) this.record(start, removed, insert, afterCaret);
     return true;
   }
   // Only a cross-directory Save As requests these patches. The host needs the
@@ -178,8 +178,26 @@ export class DocumentText {
     this.historySize = this.undoStack.reduce((sum, edit) => sum + edit.removed.length + edit.insert.length, 0);
     return positions;
   }
-  record(start, removed, insert) {
-    this.undoStack.push({ start, removed, insert });
+  // A shortcut inserts an empty pair so its exact location is visible. Once
+  // the next edit fills or cancels it, undo should restore the original line,
+  // not an empty Markdown construct (four stars alone are a thematic break).
+  finishPlaceholder(pair) {
+    const edit = this.undoStack.at(-1);
+    if (!pair || this.undoStack.at(-2) !== pair) return;
+    const offset = edit.start - pair.start;
+    if (offset < 0 || offset + edit.removed.length > pair.insert.length) return;
+    const suffix = pair.insert.slice(offset + edit.removed.length);
+    const insert = pair.insert.slice(0, offset) + edit.insert + suffix;
+    this.undoStack.length -= 2;
+    this.historySize -= pair.removed.length + pair.insert.length + edit.removed.length + edit.insert.length;
+    if (insert !== pair.removed) this.record(pair.start, pair.removed, insert, suffix.length + (edit.afterCaret || 0));
+  }
+  record(start, removed, insert, afterCaret = 0) {
+    const edit = { start, removed, insert };
+    // A generated trailing separator belongs to this edit, but the next
+    // character after a redo still belongs before that separator.
+    if (afterCaret) edit.afterCaret = afterCaret;
+    this.undoStack.push(edit);
     this.historySize += removed.length + insert.length;
     this.redoStack.length = 0;
     while (this.undoStack.length > 1 && (this.undoStack.length > 1200 || this.historySize > 4 * 1024 * 1024)) {
@@ -196,6 +214,6 @@ export class DocumentText {
     const next = redo ? edit.insert : edit.removed;
     this.text = this.text.slice(0, edit.start) + next + this.text.slice(edit.start + old.length);
     this.historySize += (redo ? 1 : -1) * (edit.removed.length + edit.insert.length);
-    return edit.start + next.length;
+    return edit.start + next.length - (redo ? edit.afterCaret || 0 : 0);
   }
 }

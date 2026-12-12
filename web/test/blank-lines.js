@@ -62,5 +62,85 @@ export async function checkBlankLines(page, send, snapshot) {
     'the caret on a newly typed empty row must stay within the viewport');
   await page.keyboard.insertText('尾');
   assert.equal(await snapshot(), '段落\n\n'.repeat(70) + '末尾' + '\n'.repeat(24) + '尾');
+  await checkStructuralGaps(page, send, snapshot);
   console.log('Passed trailing blank row retention, click placement, undo and subsequent input in both focus modes.');
+}
+
+async function checkStructuralGaps(page, send, snapshot) {
+  const key = name => page.keyboard.press(name);
+  const load = text => send({ type: 'load', text });
+  const command = id => send({ type: 'command', id });
+  const blank = page.locator('#paper > .blank-lines').first();
+  for (const [block, selector, needsGap] of [
+    ['2. 甲\n3. 乙', 'ol > li', true], ['1. \n2. 乙', 'ol > li', true], ['- \n- 乙', 'ul > li', true],
+    ['标题\n---', 'h2', true], ['标题\n===', 'h1', true], ['---', 'hr', true],
+    ['    第一行\n    第二行', 'pre', true], ['[TOC]', 'nav.toc', true],
+    ['[id]: /notes\n\n[链接][id]', 'a', true], ['<span>\n文字\n</span>', 'span', true],
+    ['1. 甲\n2. 乙', 'ol > li', false], ['- 甲', 'ul > li', false], ['# 标题', 'h1', false],
+    ['~~~\n代码\n~~~', 'pre', false], ['> 引用', 'blockquote', false], ['|头|\n|---|\n|格|', 'td', false],
+  ]) {
+    const text = '上文\r\n\r\n' + block;
+    await load(text);
+    const element = page.locator('#paper ' + selector);
+    const original = await element.allTextContents();
+    assert.ok(original.length, block);
+    await page.locator('#paper > section > p').first().click();
+    await key('End');
+    await key('Enter');
+    assert.equal(await snapshot(), '上文\r\n\r\n\r\n' + block);
+    await page.keyboard.insertText('填');
+    await key('Escape');
+    assert.equal(await snapshot(), '上文\r\n\r\n填\r\n' + (needsGap ? '\r\n' : '') + block);
+    assert.deepEqual(await element.allTextContents(), original, block);
+    await command('undo');
+    assert.equal(await snapshot(), '上文\r\n\r\n\r\n' + block);
+    await command('undo');
+    assert.equal(await snapshot(), text);
+  }
+
+  for (const block of ['- 甲\n- 乙', '> 引用', '| 头 |\n| --- |\n| 甲 |', '[TOC]']) {
+    await load(block + '\n');
+    await blank.click();
+    await key('ArrowUp');
+    await key('ArrowDown');
+    await page.keyboard.insertText('尾');
+    assert.equal(await snapshot(), block + '\n\n尾');
+    await command('undo');
+    assert.equal(await snapshot(), block + '\n');
+    await blank.click();
+    await key('Enter');
+    await page.keyboard.insertText('末');
+    assert.equal(await snapshot(), block + '\n\n末', 'an existing separator must not be duplicated');
+  }
+  await load('\n2. 甲\n3. 乙');
+  await blank.click();
+  await page.keyboard.insertText('\u3000');
+  await page.keyboard.insertText('开头');
+  assert.equal(await snapshot(), '\u3000开头\n\n2. 甲\n3. 乙');
+  assert.equal(await page.locator('#paper li').count(), 2);
+
+  const session = await page.context().newCDPSession(page);
+  try {
+    for (const revealMarkupOnFocus of [true, false]) {
+      await send({ type: 'preferences', editor: { revealMarkupOnFocus } });
+      for (const [before, expected] of [
+        ['前\r\n\n  \r\n标题\n---', '前\r\n\n 填字 \r\n\r\n标题\n---'],
+        ['> 引用\r\n  \n', '> 引用\r\n\r\n 填字 \n'],
+      ]) {
+        await load(before);
+        await blank.click();
+        await key('Home');
+        await key('ArrowRight');
+        await session.send('Input.imeSetComposition', { text: '填字', selectionStart: 2, selectionEnd: 2 });
+        assert.equal(await snapshot(), expected);
+        await session.send('Input.insertText', { text: '填字' });
+        assert.equal(await snapshot(), expected);
+        await command('undo');
+        assert.equal(await snapshot(), before);
+        await command('redo');
+        await page.keyboard.insertText('后');
+        assert.equal(await snapshot(), expected.replace('填字', '填字后'));
+      }
+    }
+  } finally { await session.detach(); }
 }

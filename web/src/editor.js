@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
 import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
-import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitForBlock, splitMarks } from './inline-edit.js';
+import { caretFormatEdge, editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitForBlock, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -109,6 +109,7 @@ function notifyOutline(data) {
 
 let caretFrame;
 function changed() {
+  finishInlineEntry();
   // The native host needs the dirty flag while typing, and the exact document
   // on save/close. Do not serialize megabytes of Markdown on every keypress.
   send('change', { modified: doc.text !== savedText });
@@ -299,6 +300,7 @@ document.addEventListener('compositionend', e => {
   const { start, end } = composingField;
   composingField = null;
   doc.endComposition(e.data !== '', selectedPosition(true));
+  if (e.data !== '') finishInlineEntry();
   if (e.data === '') {
     const scroll = source.scrollTop;
     editAt(start, end);
@@ -408,23 +410,49 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
   rich.positions(pos - start, selectionEnd - start);
 }
 
-function ruleSeparatorAfter(last, insert) {
-  if (!insert) return '';
-  if (active.ruleEdge) return active.ruleEdge.suffix;
-  // Filling the final blank row above a dashed rule needs a separator. Without
-  // it Markdown would turn the new paragraph and the rule into a Setext heading.
-  if (model.blocks[active.index]?.blank && active.start + last === active.end) {
-    const next = model.blocks[active.index + 1];
-    if (next?.type === 'hr' && /^ {0,3}-{3,}[ \t]*$/.test(doc.text.slice(next.start, next.end))) {
-      const eol = doc.text.slice(active.end, next.start);
-      if (/^(?:\r\n|\r|\n)$/.test(eol) && !/[\r\n]$/.test(insert)) return eol;
-    }
+function needsBlankSeparator(block, typingAbove) {
+  const firstLine = () => doc.text.slice(block.start, contentEnd(doc.text, block.start, model.offsets[block.line + 1]));
+  switch (block.type) {
+    // Plain text on the next line can become a table row or lazy continuation.
+    case 'table_open': case 'blockquote_open': return !typingAbove;
+    case 'bullet_list_open': return !typingAbove || !/^\s*[-+*][ \t]+\S/.test(firstLine());
+    case 'ordered_list_open': return !typingAbove || !/^\s*0*1[.)][ \t]+\S/.test(firstLine());
+    // Neither indentation nor a Setext underline interrupts a paragraph.
+    case 'code_block': return typingAbove;
+    case 'heading_open': return typingAbove && block.last > block.line + 1;
+    case 'hr': return typingAbove && /^ {0,3}-{3,}[ \t]*$/.test(firstLine());
+    case 'paragraph_open': return /^\[toc\]$/i.test(firstLine().trim()) && block.last === block.line + 1;
+    case 'html_block': return true;
+    default: return false;
   }
-  return '';
+}
+
+function inputSeparators(first, last, insert) {
+  if (!insert) return { gap: '', suffix: '' };
+  const { index, start, end } = active;
+  const { blocks, offsets } = model;
+  const block = blocks[index];
+  if (!block?.blank) return { gap: active.pendingGap || '', suffix: active.ruleEdge?.suffix || '' };
+  const previous = blocks[index - 1], next = blocks[index + 1];
+  let gap = '', suffix = '';
+  // A blank host may span many rows. Only protect an adjacent structure
+  // when its last separating row is actually filled, never on Enter alone.
+  if (previous?.last === block.line && start + first < (offsets[block.line + 1] ?? Infinity) &&
+      !/^[ \t]*(?:[\r\n]|$)/.test(insert) && needsBlankSeparator(previous, false)) {
+    gap = doc.text.slice(previous.end, start);
+  }
+  if (offsets[block.last] != null && start + last >= offsets[block.last - 1]) {
+    // Markdown treats full-width spaces as text. A reference definition
+    // occupies a source line even though it has no rendered block.
+    const tail = insert.slice(Math.max(insert.lastIndexOf('\r'), insert.lastIndexOf('\n')) + 1);
+    if (/[^ \t]/.test(tail) && (next?.line !== block.last || needsBlankSeparator(next, true)))
+      suffix = doc.text.slice(end, offsets[block.last]);
+  }
+  return { gap, suffix };
 }
 
 function replaceRendered(first, last, insert, caret, selectionEnd = caret, forceRender = false) {
-  const { start, end, rich, pendingGap = '' } = active;
+  const { start, end, rich } = active;
   if (active.markCell) {
     const value = doc.text.slice(start, start + first) + insert + doc.text.slice(start + last, end);
     const frame = editedCellFrame(model, active.markCell, start, end, end - active.originalEnd, value);
@@ -437,10 +465,21 @@ function replaceRendered(first, last, insert, caret, selectionEnd = caret, force
       forceRender = true;
     }
   }
-  const gap = insert ? pendingGap : '';
-  const suffix = ruleSeparatorAfter(last, insert);
+  const { gap, suffix } = inputSeparators(first, last, insert);
+  // Put separators outside the existing indentation, even when the caret
+  // was placed in the middle of a row of spaces.
+  let afterCaret = suffix.length;
+  if (gap && first && model.blocks[active.index]?.blank) {
+    insert = doc.text.slice(start, start + first) + insert;
+    first = 0;
+  }
+  if (suffix && last < end - start) {
+    insert += doc.text.slice(start + last, end);
+    afterCaret += end - start - last;
+    last = end - start;
+  }
   const previousLength = doc.text.length;
-  const committed = doc.replace(start + first, start + last, gap + insert + suffix);
+  const committed = doc.replace(start + first, start + last, gap + insert + suffix, afterCaret);
   const extra = doc.text.length - previousLength - (gap.length + insert.length + suffix.length - (last - first));
   if (extra) {
     // A CR and LF at opposite edges must stay on separate logical lines.
@@ -471,15 +510,14 @@ function fencedRegion(pos) {
 
 function activateCell(cell, pos, end = pos) {
   const index = Number(cell.closest('.block').dataset.index);
-  if (end > pos) {
-    const field = cellSource(model, cell);
-    const hit = inlineAt(cell, field.raw, pos - field.start);
-    if (!hit || pos < field.start + hit.start || end > field.start + hit.end) {
-      activateRendered(field.start, field.start + field.raw.length, cell, pos, end, index);
-      cell.setAttribute('aria-label', '编辑单元格');
-      active.markCell = cell;
-      return;
-    }
+  const field = cellSource(model, cell);
+  const hit = inlineAt(cell, field.raw, pos - field.start);
+  if (hit ? pos < field.start + hit.start || end > field.start + hit.end : end > pos) {
+    // A caret just outside the last formatted run cannot use its textarea.
+    activateRendered(field.start, field.start + field.raw.length, cell, pos, end, index);
+    cell.setAttribute('aria-label', '编辑单元格');
+    active.markCell = cell;
+    return;
   }
   const region = cellRegion(model, cell, pos);
   activate(region.start, region.end, region.slot, pos, end, index, null, region);
@@ -713,7 +751,7 @@ function editAt(position, selectionEnd = position, typing = false) {
   const pos = Math.max(0, Math.min(position, doc.text.length));
   // A click in a freshly rendered document only needs to attach an editing host.
   if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus)
-    redraw(typing && !editorOptions.revealMarkupOnFocus ? pos : undefined, model.text !== doc.text);
+    redraw(typing ? pos : undefined, model.text !== doc.text);
   if (sourceMode) {
     setCaret(source, doc.text, pos, selectionEnd);
     return;
@@ -1684,6 +1722,40 @@ function sourceCodeKey(e, wholeLines = false) {
   return true;
 }
 
+let emptyPair;
+function finishInlineEntry() {
+  if (emptyPair && doc.beforeComposition === null) {
+    doc.finishPlaceholder(emptyPair.step);
+    emptyPair = null;
+  }
+}
+
+function pendingPair() {
+  return emptyPair?.step && emptyPair.field === area() && emptyPair.step === doc.undoStack.at(-1) &&
+    doc.beforeComposition === null && !active?.rich?.composition &&
+    selectedPosition() === emptyPair.caret && selectedPosition(true) === emptyPair.caret &&
+    doc.text.startsWith(emptyPair.step.insert, emptyPair.step.start);
+}
+
+function cancelEmptyPair(key) {
+  if (!pendingPair()) return false;
+  const { step, anchor } = emptyPair;
+  // Leave Enter in a list or table to its structural handler, after clearing
+  // only the pair just created by a shortcut. Never consume authored asterisks.
+  const structural = key === 'Enter' && (active?.listPart || active?.markCell || active?.region?.cell);
+  const insert = key === 'Enter' && !structural ? doc.eol : '';
+  const at = Math.min(step.removed.length, Math.max(0, anchor - step.start));
+  doc.replace(step.start, step.start + step.insert.length, step.removed.slice(0, at) + insert + step.removed.slice(at));
+  editAt(anchor + insert.length);
+  changed();
+  return !structural;
+}
+
+document.addEventListener('pointerdown', event => {
+  if (!sourceMode && event.button === 0 && emptyPair && !active?.rich?.root.contains(event.target) &&
+      event.target !== active?.input) cancelEmptyPair('click');
+}, true);
+
 function formatInline(id) {
   const selection = window.getSelection();
   const range = !sourceMode && selection.rangeCount ? selection.getRangeAt(0) : null;
@@ -1705,19 +1777,50 @@ function formatInline(id) {
       last = selectedPosition(true);
     }
   }
-  const edit = formatSelection(input ? input.value : doc.text, first, last, id);
+  const raw = input ? input.value : doc.text;
+  const pending = first === last && pendingPair() ? emptyPair : null;
+  if (!pending && first === last && !active?.fence && !active?.formula) {
+    const edge = caretFormatEdge(raw, first, id);
+    if (edge != null) {
+      if (input) input.setSelectionRange(edge, edge);
+      else editAt(edge);
+      return;
+    }
+  }
+  const anchor = pending?.anchor ?? (first === last ? selectedPosition() : null);
+  const styles = pending?.styles.slice() ?? [];
+  if (styles.includes(id)) styles.splice(styles.indexOf(id), 1);
+  else styles.push(id);
+  if (!styles.length) { cancelEmptyPair('toggle'); return; }
+  let edit;
+  if (pending) {
+    const open = styles.map(s => inlineDelimiters[s][0]).join('');
+    const close = styles.map(s => inlineDelimiters[s][1]).reverse().join('');
+    edit = { first: first - pending.left, last: last + pending.right, insert: open + close,
+      left: open.length, right: close.length };
+  } else edit = formatSelection(raw, first, last, id);
   if (!edit) return;
   const caret = edit.first + edit.left, selectionEnd = edit.first + edit.insert.length - edit.right;
   if (input) {
     input.setRangeText(edit.insert, edit.first, edit.last, 'end');
     input.setSelectionRange(caret, selectionEnd);
     syncInput(null, true);
-    return;
+  } else if (active?.rich && (model.blocks[active.index]?.blank || active.ruleEdge) &&
+             edit.first >= active.start && edit.last <= active.end) {
+    const base = active.start;
+    replaceRendered(edit.first - base, edit.last - base, edit.insert, caret - base, selectionEnd - base, true);
+  } else {
+    const gap = active?.pendingGap || '';
+    doc.replace(edit.first, edit.last, gap + edit.insert);
+    editAt(gap.length + caret, gap.length + selectionEnd, first === last);
+    changed();
   }
-  const gap = active?.pendingGap || '';
-  doc.replace(edit.first, edit.last, gap + edit.insert);
-  editAt(gap.length + caret, gap.length + selectionEnd, first === last);
-  changed();
+  if (first === last && edit.insert && !active?.fence && !active?.formula) {
+    const position = selectedPosition();
+    const step = doc.undoStack.at(-1);
+    if (step && step.insert.includes(edit.insert) && doc.text.startsWith(edit.insert, position - edit.left))
+      emptyPair = { styles, field: area(), anchor, caret: position, left: edit.left, right: edit.right, step };
+  }
 }
 
 function applyListEdit(edit) {
@@ -2592,8 +2695,15 @@ document.addEventListener('keydown', e => {
     toggleTask(check);
     return;
   }
-  const cell = active?.region?.cell ?? active?.markCell;
   const deleting = e.key === 'Backspace' || e.key === 'Delete';
+  const leavePair = !sourceMode && (e.key === 'Escape' || e.key.startsWith('Arrow') || e.key === 'Tab');
+  if (!readOnly && (deleting || e.key === 'Enter' || leavePair) &&
+      !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+      cancelEmptyPair(e.key) && (!leavePair || e.key === 'Escape')) {
+    e.preventDefault();
+    return;
+  }
+  const cell = active?.region?.cell ?? active?.markCell;
   const typing = !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Enter');
   if (deleting || typing) {
     const plan = tableSelectionPlan();
@@ -2936,6 +3046,7 @@ bridge?.addEventListener('message', ({ data }) => {
       break;
     }
     case 'load':
+      emptyPair = null;
       viewport?.dispose();
       viewport = null;
       clearTimeout(outlineTimer);
@@ -2966,11 +3077,10 @@ bridge?.addEventListener('message', ({ data }) => {
       syncInput();
       let text = doc.text;
       if (active?.rich?.composition) {
-        const { rich, start, end, pendingGap } = active;
-        const draft = rich.composition.text;
-        const suffix = ruleSeparatorAfter(rawIndex(rich.raw, rich.composition.end), draft);
-        text = text.slice(0, start) + (draft && pendingGap || '') +
-          rich.snapshot(draft) + suffix + text.slice(end);
+        const { rich, start, end } = active;
+        const { start: first, end: last, text: draft } = rich.composition;
+        const { gap, suffix } = inputSeparators(rawIndex(rich.raw, first), rawIndex(rich.raw, last), draft);
+        text = text.slice(0, start) + gap + rich.snapshot(draft) + suffix + text.slice(end);
       }
       if (data.type !== 'snapshot') {
         saveCandidate = { text, undo: doc.undoStack.at(-1), redo: doc.redoStack.at(-1) };

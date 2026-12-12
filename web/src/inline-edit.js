@@ -1,6 +1,6 @@
 import { inlineMarkup, textLineRanges } from './markdown.js';
 import { logicalLine } from './editor-preferences.js';
-import { inlineSpan } from './inline-hit.js';
+import { inlineRuns, inlineSpan } from './inline-hit.js';
 
 export const editableMarks = 'strong,b,em,i,u,s,del,mark,sub,sup,code';
 export const inlineDelimiters = {
@@ -9,13 +9,18 @@ export const inlineDelimiters = {
 };
 const tags = { bold: ['STRONG', 'B'], italic: ['EM', 'I'], underline: ['U'], strike: ['S', 'DEL'], inlineCode: ['CODE'] };
 
-// Collect pairs from the same parser as the preview. For example, a closing
-// link includes its destination, and the two sides of <u> have different widths.
-export function markRanges(raw, base = 0) {
-  if (!/[*_~\x60<\[=^]/.test(raw)) return [];
+function inlineRoot(raw) {
   const template = document.createElement('template');
   const root = template.content.appendChild(document.createElement('div'));
   root.innerHTML = inlineMarkup(raw);
+  return root;
+}
+
+// Collect pairs from the same parser as the preview. For example, a closing
+// link includes its destination, and the two sides of <u> have different widths.
+export function markRanges(raw, base = 0, root) {
+  if (!/[*_~\x60<\[=^]/.test(raw)) return [];
+  root ??= inlineRoot(raw);
   const spans = [];
   for (const node of root.querySelectorAll(editableMarks + ',a')) {
     const span = inlineSpan(root, raw, node);
@@ -24,6 +29,32 @@ export function markRanges(raw, base = 0) {
       insideEnd: base + span.insideEnd, last: base + span.last });
   }
   return spans.reverse();
+}
+
+// At a visible boundary, two source positions share the same screen point.
+// Toggle the caret across the delimiter rather than inserting another pair.
+export function caretFormatEdge(raw, offset, id) {
+  if (!tags[id]) return;
+  const [from, to] = logicalLine(raw, offset);
+  const spans = markRanges(raw.slice(from, to), from);
+  if (id === 'bold' || id === 'italic') {
+    // A triple delimiter represents two independent toggles. Within its
+    // closing stars the number still to the right encodes the active styles.
+    const width = id === 'bold' ? 2 : 1;
+    for (const span of spans) {
+      if (span.tag !== 'EM' || offset < span.last - 3 || offset > span.last ||
+          raw.slice(span.last - 3, span.last) !== '***') continue;
+      if (spans.some(s => s.tag === 'STRONG' && s.last === span.insideEnd))
+        return span.last - ((span.last - offset) ^ width);
+    }
+  }
+  for (const span of spans) {
+    if (!tags[id].includes(span.tag) || span.inner === span.insideEnd) continue;
+    if (offset === span.insideEnd) return span.last;
+    if (offset === span.last) return span.insideEnd;
+    if (offset === span.inner) return span.first;
+    if (offset === span.first) return span.inner;
+  }
 }
 
 export function splitMarks(text, start, end, spans) {
@@ -110,6 +141,154 @@ export function joinInlineEdit(raw, first, last, closing = '', opening = '') {
   last += Math.max(0, b - opening.length);
   const insert = closing.slice(0, -a) + opening.slice(b);
   return { first, last, insert, caret: first + Math.max(0, closing.length - a) };
+}
+
+// Check both text and style coverage. Consecutive delimiters sometimes parse
+// without visible stars but silently put the wrong letters in bold/italics.
+function emphasisMap(root, line, id, first = 0, last = 0, enable = false) {
+  const selector = tags[id].join(',');
+  const other = [...root.querySelectorAll(editableMarks + ',a')].filter(el => !el.matches(selector))
+    .map(el => [el.tagName, el.textContent, el.getAttribute('href')]);
+  let styled = '';
+  for (const { node, boundaries } of inlineRuns(root, line)) {
+    const on = !!node.parentElement.closest(selector);
+    for (let i = 0; i < node.length; i++) {
+      if (/\s/.test(node.data[i])) continue;
+      const selected = boundaries[i] >= first && boundaries[i + 1] <= last;
+      styled += (selected ? enable : on) ? '1' : '0';
+    }
+  }
+  return JSON.stringify([root.textContent, other, styled]);
+}
+
+// Split at visible selection edges. Flatten only the requested style and
+// keep other wrappers intact, including link destinations.
+function emphasisParts(raw, id, first, last, spans) {
+  const selected = [];
+  let start = first, end = last;
+  for (const s of spans) {
+    start = Math.min(start, s.first);
+    end = Math.max(end, s.last);
+  }
+  function collect(a, b, styled) {
+    const parts = [];
+    function literal(left, right, pick) {
+      if (left >= right) return;
+      if (!pick && styled) {
+        // Do not reopen a style before a line break or leave an empty
+        // styled run when removing the text of a padded pair.
+        const body = raw.slice(left, right);
+        const begin = right - body.trimStart().length;
+        const end = Math.max(begin, left + body.trimEnd().length);
+        if (begin > left) parts.push({ left, right: begin, styled: false });
+        if (begin < end) parts.push({ left: begin, right: end, styled });
+        if (end < right) parts.push({ left: end, right, styled: false });
+        return;
+      }
+      const part = { left, right, styled };
+      if (pick) {
+        part.pick = { first: pick.inner ?? left, last: pick.insideEnd ?? right };
+        selected.push(part);
+      }
+      parts.push(part);
+    }
+    function gap(left, right) {
+      literal(left, Math.min(right, first));
+      literal(Math.max(left, first), Math.min(right, last), true);
+      literal(Math.max(left, last), right);
+    }
+    // markRanges returns children before parents in reverse source order.
+    while (spans.length && spans.at(-1).first < b) {
+      const mark = spans.pop();
+      gap(a, mark.first);
+      if (mark.tag === 'CODE' || (mark.tag === 'A' && raw[mark.insideEnd] === '>')) {
+        // A delimiter inserted inside literal code or a URL is just text.
+        literal(mark.first, mark.last, first <= mark.inner && last >= mark.insideEnd && mark);
+      } else {
+        const own = tags[id].includes(mark.tag);
+        const children = collect(mark.inner, mark.insideEnd, styled || own);
+        if (own) parts.push(...children);
+        else parts.push({ mark, children });
+      }
+      a = mark.last;
+    }
+    gap(a, b);
+    return parts;
+  }
+  return { start, end, parts: collect(start, end, false), selected };
+}
+
+// Lift a style over a whole wrapper when every child has that style. This
+// also lets adjacent runs share one pair of delimiters.
+function setEmphasis(parts, enable) {
+  for (const p of parts) {
+    if (p.children) p.styled = setEmphasis(p.children, enable);
+    else if (p.pick) p.styled = enable;
+  }
+  return parts.length > 0 && parts.every(p => p.styled);
+}
+
+function renderEmphasis(raw, parts, [open, close], html = false) {
+  let insert = '', left, after;
+  function write(items, covered) {
+    let active = false;
+    for (const p of items) {
+      if (!covered && active !== p.styled) {
+        insert += p.styled ? open : close;
+        active = p.styled;
+      }
+      if (p.mark) {
+        const m = p.mark;
+        const tag = html && ['STRONG', 'EM', 'S'].includes(m.tag) && raw[m.first] !== '<' && m.tag.toLowerCase();
+        insert += tag ? '<' + tag + '>' : raw.slice(m.first, m.inner);
+        write(p.children, covered || active);
+        insert += tag ? '</' + tag + '>' : raw.slice(m.insideEnd, m.last);
+      } else {
+        if (p.pick) {
+          left ??= insert.length + p.pick.first - p.left;
+          after = insert.length + p.pick.last - p.left;
+        }
+        insert += raw.slice(p.left, p.right);
+      }
+    }
+    if (active) insert += close;
+  }
+  write(parts, false);
+  return { insert, left, right: insert.length - after };
+}
+
+function emphasisLine(raw, id, first, last, begin, endOfGroup) {
+  const text = raw.slice(first, last);
+  if (!text.trim()) return null;
+  first += text.length - text.trimStart().length;
+  last -= text.length - text.trimEnd().length;
+  const [from, to] = begin == null ? logicalLine(raw, first) : [begin, endOfGroup];
+  const line = raw.slice(from, to);
+  if (!/[*_~\x60<\[=^\\$]/.test(line) && !/[\p{P}\p{S}]/u.test(raw[first] + raw[last - 1]))
+    return { full: false, edit: () => formatRun(raw, first, last, id) };
+  const root = inlineRoot(line);
+  const spans = markRanges(line, from, root).filter(s => s.first <= last && s.last >= first);
+  const { start, end, parts, selected } = emphasisParts(raw, id, first, last, spans);
+  if (!selected.length) return null;
+  const full = selected.every(p => p.styled || !raw.slice(p.left, p.right).trim());
+  function edit(enable) {
+    if (enable && full) return { first, last, insert: raw.slice(first, last), left: 0, right: 0 };
+    setEmphasis(parts, enable);
+    // CommonMark can read adjacent stars or punctuation inside a word as
+    // literal text. Never expose those delimiters in the rendered document.
+    const expected = emphasisMap(root, line, id, first - from, last - from, enable);
+    const tag = id === 'bold' ? 'strong' : 'em';
+    const underscore = id === 'bold' ? '__' : '_';
+    const html = ['<' + tag + '>', '</' + tag + '>'];
+    for (const [pair, nested] of [[inlineDelimiters[id]], [[underscore, underscore]], [html], [html, true]]) {
+      const result = renderEmphasis(raw, parts, pair, nested);
+      const candidate = raw.slice(from, start) + result.insert + raw.slice(end, to);
+      if (emphasisMap(inlineRoot(candidate), candidate, id) === expected)
+        return { first: start, last: end, ...result };
+    }
+    return null;
+  }
+  return { full, edit };
 }
 
 function formatRun(raw, first, last, id) {
@@ -202,9 +381,47 @@ function formatRun(raw, first, last, id) {
   return { first, last, insert, left, right: id === 'link' ? insert.length - left : close.length };
 }
 
+function emphasisRanges(raw, first, last, multi) {
+  // Select All includes invisible Markdown prefixes even in a document
+  // consisting of just one heading, quote or list item.
+  if (multi || (first === 0 && last === raw.length)) return textLineRanges(raw, first, last, true);
+  // A single-line selection can be inside a mark opened on a previous
+  // line. Do not parse an entire list/table for one row or cell.
+  const [start, end] = logicalLine(raw, first);
+  const marker = /(?:[ \t]*>)*[ \t]*(?:\||(?:#{1,6}|[-+*]|\d{1,9}[.)])[ \t])/y;
+  const blockStart = at => {
+    marker.lastIndex = at;
+    return marker.test(raw);
+  };
+  let from = start, to = end;
+  while (from > 0 && !blockStart(from)) {
+    const before = from - (raw[from - 1] === '\n' && raw[from - 2] === '\r' ? 2 : 1);
+    if (!before || /[\r\n]/.test(raw[before - 1])) break;
+    from = logicalLine(raw, before)[0];
+  }
+  while (to < raw.length && !/[\r\n]/.test(raw[to]) && !blockStart(to)) to = logicalLine(raw, to)[1];
+  if (from < start || to > end) {
+    const block = raw.slice(from, to);
+    if (/[*_]/.test(block)) {
+      const [range] = textLineRanges(block, first - from, last - from, true);
+      if (range?.length === 4) return [range.map(pos => pos + from)];
+    }
+  }
+  return [[first, last]];
+}
+
 export function formatSelection(raw, first, last, id) {
-  if (!/[\r\n]/.test(raw.slice(first, last))) return formatRun(raw, first, last, id);
-  const edits = textLineRanges(raw, first, last).map(([a, b]) => formatRun(raw, a, b, id));
+  const multi = /[\r\n]/.test(raw.slice(first, last));
+  let edits;
+  if (first < last && (id === 'bold' || id === 'italic')) {
+    const ranges = emphasisRanges(raw, first, last, multi);
+    const lines = ranges.map(range => emphasisLine(raw, id, ...range)).filter(Boolean);
+    const enable = lines.some(line => !line.full);
+    edits = lines.map(line => line.edit(enable)).filter(Boolean);
+  } else {
+    if (!multi) return formatRun(raw, first, last, id);
+    edits = textLineRanges(raw, first, last).map(([a, b]) => formatRun(raw, a, b, id));
+  }
   if (!edits.length) return null;
   const output = [];
   let end = edits[0].first;
