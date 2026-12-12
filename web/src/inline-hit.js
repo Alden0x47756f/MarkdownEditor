@@ -47,7 +47,7 @@ export function inlineRuns(root, raw) {
   const cached = runCache.get(root);
   if (cached?.raw === raw) return cached.entries;
   const { text, offsets } = decodeRun(raw);
-  const found = [], spans = new WeakMap();
+  const found = [], atoms = [], spans = new WeakMap();
   let lines;
   let cursor = 0;
   function visit(node) {
@@ -103,6 +103,10 @@ export function inlineRuns(root, raw) {
           while (cursor < text.length && offsets[cursor] < first + width) cursor++;
         }
         atom = false;
+      } else if (node.matches('br')) {
+        // <br/> has no space before the slash, so the generic HTML matcher
+        // above may not have advanced. A hard break can also use two spaces.
+        if (!html) cursor += /^(?:<br\s*\/?>|(?: {2,}|\\)\n)/i.exec(text.slice(cursor))?.[0].length || 0;
       } else if (node.matches('img')) {
         const close = text.indexOf(']', cursor + 2);
         if (!html && text.startsWith('![', cursor) && close >= 0) cursor = Math.max(close + 1, afterLink(text, close));
@@ -131,7 +135,9 @@ export function inlineRuns(root, raw) {
       const insideEnd = cursor;
       if (close === ']') cursor = Math.max(cursor + Number(text[cursor] === ']'), afterLink(text, cursor));
       else if (close && text.slice(cursor, cursor + close.length).toLowerCase() === close) cursor += close.length;
-      spans.set(node, { first: offsets[first], inner: offsets[inner], insideEnd: offsets[insideEnd], last: offsets[cursor], atom });
+      const span = { first: offsets[first], inner: offsets[inner], insideEnd: offsets[insideEnd], last: offsets[cursor], atom };
+      spans.set(node, span);
+      if (atom && span.first < span.last && node.matches('br,img,eq')) atoms.push(span);
       return;
     }
     if (!node.data || (node.data === '\n' && node.parentElement.matches('section,blockquote,ul,ol,li,div'))) return;
@@ -149,8 +155,13 @@ export function inlineRuns(root, raw) {
     found.push({ node, start: boundaries[0], end: boundaries.at(-1), boundaries });
   }
   for (const child of root.childNodes) visit(child);
-  runCache.set(root, { raw, entries: found, spans });
+  runCache.set(root, { raw, entries: found, spans, atoms });
   return found;
+}
+
+export function touchingAtom(root, raw, offset, forward) {
+  inlineRuns(root, raw);
+  return runCache.get(root).atoms.find(span => (forward ? span.first : span.last) === offset);
 }
 
 export function inlineSpan(root, raw, node) {
@@ -172,8 +183,27 @@ export function inlineAt(root, raw, rawOffset) {
   return entry ? { ...entry, position: Math.max(entry.start, Math.min(entry.end, rawOffset)) } : null;
 }
 
-export function adjacentInline(root, raw, offset, forward) {
+export const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+// A list or cell textarea edits only one text node. The next visible
+// character may have a longer source spelling (entities, escapes, emoji).
+export function adjacentGlyph(root, raw, originalText, forward) {
   const entries = inlineRuns(root, raw);
-  return forward ? entries.find(row => row.start > offset)?.start
-    : entries.findLast(row => row.start < offset)?.end;
+  const index = entries.findIndex(entry => entry.node === originalText);
+  const adjacent = index >= 0 && entries[index + (forward ? 1 : -1)];
+  if (!adjacent) return null;
+  const start = forward ? entries[index].end : adjacent.end;
+  const end = forward ? adjacent.start : entries[index].start;
+  const gap = raw.slice(start, end);
+  const breaks = [...gap.matchAll(/<br\s*\/?\s*>|\r\n|\r|\n/gi)];
+  if (breaks.length) {
+    const br = forward ? breaks[0] : breaks.at(-1);
+    return { first: start + br.index, last: start + br.index + br[0].length,
+      caret: forward ? adjacent.start : adjacent.end };
+  }
+  const text = adjacent.node.data;
+  const cluster = graphemes.segment(text).containing(forward ? 0 : text.length - 1);
+  if (!cluster) return null;
+  const first = adjacent.boundaries[cluster.index], last = adjacent.boundaries[cluster.index + cluster.segment.length];
+  return { first, last, caret: forward ? last : first };
 }

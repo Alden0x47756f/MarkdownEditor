@@ -124,6 +124,7 @@ export function listRowAt(model, position) {
 export class ListRun {
   constructor(hit, base, text) {
     this.start = base + hit.start;
+    this.originalText = hit.node;
     this.raw = text.slice(this.start, base + hit.end);
     this.value = hit.node.data;
     this.offsets = hit.boundaries.map(n => n - hit.start);

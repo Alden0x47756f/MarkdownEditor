@@ -10,14 +10,14 @@ import './markdown-preferences.css';
 import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, listIndent, ListRun, formatList } from './lists.js';
-import { afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
+import { adjacentGlyph, afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
 import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
 import { plainHtml } from './html-export.js';
 import themes from './themes.json';
-import { cellRegion, cellSource, encodeCellText, hitTable, nextCellRun, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { cellRegion, cellSource, encodeCellText, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
 import { TableGrid } from './table-grid.js';
 import { TableTools } from './table-tools.js';
 import './style.css';
@@ -410,7 +410,7 @@ function ruleSeparatorAfter(last, insert) {
   return '';
 }
 
-function replaceRendered(first, last, insert, caret, selectionEnd, forceRender = false) {
+function replaceRendered(first, last, insert, caret, selectionEnd = caret, forceRender = false) {
   const { start, end, rich, pendingGap = '' } = active;
   const gap = insert ? pendingGap : '';
   const suffix = ruleSeparatorAfter(last, insert);
@@ -479,10 +479,10 @@ function arrowInTable(event, cell) {
     if (input.selectionStart !== input.selectionEnd) return false;
     if (region) {
       if (forward ? input.selectionEnd < input.value.length : input.selectionStart > 0) return false;
-      const adjacent = nextCellRun(field, cell, region, forward);
+        const adjacent = adjacentGlyph(cell, field.raw, region.originalText, forward);
       if (adjacent != null) {
         const delta = forward ? active.end - active.originalEnd : 0;
-        focusTableCell(cell, adjacent + delta - field.start);
+          focusTableCell(cell, adjacent.caret + delta);
         return true;
       }
     } else if (caret !== active.start + active.rich.edge(forward)) return false;
@@ -1571,6 +1571,39 @@ function setListKind(id) {
   applyListEdit(result);
 }
 
+function deleteAcrossRun(event) {
+  if (!active || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return false;
+  const { input, listPart, region, rich } = active;
+  const forward = event.key === 'Delete';
+  if (rich) {
+    if (!getSelection().isCollapsed || !rich.root.contains(event.target) ||
+        !rich.root.querySelector('br,img,eq')) return false;
+    const atom = touchingAtom(rich.root, rich.raw, selectedPosition() - active.start, forward);
+    if (!atom) return false;
+    const { first, last } = expandEmptyMarks(rich.raw, atom.first, atom.last);
+    replaceRendered(first, last, '', first);
+    return true;
+  }
+  if (!region?.originalText || event.target !== input) return false;
+  if (input.selectionStart !== input.selectionEnd ||
+      input.selectionStart !== (forward ? input.value.length : 0)) return false;
+  const root = region.cell ?? input.closest('[data-list-part]');
+  const field = region.cell ? cellSource(model, root)
+    : { start: listPart.start, raw: model.text.slice(listPart.start, listPart.end) };
+  const edge = (forward ? active.originalEnd : active.start) - field.start;
+  const glyph = touchingAtom(root, field.raw, edge, forward) ?? adjacentGlyph(root, field.raw, region.originalText, forward);
+  if (!glyph) return false;
+  const { first, last } = expandEmptyMarks(field.raw, glyph.first, glyph.last);
+  // Only following runs shift as the active textarea grows or shrinks.
+  const origin = field.start + (forward ? active.end - active.originalEnd : 0);
+  const caret = forward ? active.end : active.start - (last - first);
+  if (doc.replace(origin + first, origin + last, '')) {
+    editAt(caret);
+    changed();
+  }
+  return true;
+}
+
 function handleListKey(event) {
   const key = event.key;
   if (!['Enter','Backspace','Delete','Tab'].includes(key) ||
@@ -2377,6 +2410,7 @@ document.addEventListener('keydown', e => {
   }
   if (readOnly) return;
   if (arrowInTable(e, cell)) { e.preventDefault(); return; }
+  if (deleting && deleteAcrossRun(e)) { e.preventDefault(); return; }
   if (!e.altKey && !e.metaKey && !e.ctrlKey && (e.key === 'Backspace' || e.key === 'Delete') && eraseDocumentSelection()) {
     e.preventDefault();
     return;

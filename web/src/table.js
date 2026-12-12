@@ -1,4 +1,4 @@
-import { inlineAt, inlineHit, inlineRuns } from './inline-hit.js';
+import { graphemes, inlineAt, inlineHit } from './inline-hit.js';
 import { replacement } from './model.js';
 import { parseTableRow } from './table-grid.js';
 
@@ -110,32 +110,12 @@ export function tableSelection(range) {
   return { start: start?.table, end: end?.table, blocked: start?.complete === false || end?.complete === false };
 }
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-
 function escapeCellCharacter(c) {
   return c === '|' ? '\\|' : c === '\n' ? '<br>' : c === '\\' ? '&#92;' : c;
 }
 
 export function encodeCellText(text) {
   return text.replace(/\r\n?/g, '\n').replace(/[|\n\\]/g, escapeCellCharacter);
-}
-
-// Cell editors occupy a single rendered text run. Cross a style boundary by
-// one visible character, even when its Markdown spelling is several code units.
-export function nextCellRun(field, cell, region, forward) {
-  const entries = inlineRuns(cell, field.raw);
-  const index = entries.findIndex(entry => entry.node === region.originalText);
-  const adjacent = index >= 0 && entries[index + (forward ? 1 : -1)];
-  if (!adjacent) return null;
-  const segments = graphemes.segment(adjacent.node.data);
-  const gap = forward ? field.raw.slice(entries[index].end, adjacent.start)
-    : field.raw.slice(adjacent.end, entries[index].start);
-  // Crossing an explicit line break consumes the arrow on its own.
-  const lineBreak = /<br\s*\/?\s*>/i.test(gap);
-  const last = adjacent.node.length;
-  const offset = forward ? (lineBreak ? 0 : segments.containing(0).segment.length)
-    : (lineBreak ? last : segments.containing(last - 1).index);
-  return field.start + adjacent.boundaries[offset];
 }
 
 export function tableCellAt(model, paper, pos) {

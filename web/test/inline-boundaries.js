@@ -1,5 +1,42 @@
 import assert from 'node:assert/strict';
 
+export async function checkRunDeletion(page, send, snapshot) {
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const [prefix, suffix, selector] of [
+    ['', '\r\n\r\n末尾', 'p'],
+    ['- ', '\r\n- 末尾', '[data-list-part]'],
+    ['| 甲 | 乙 |\n| --- | --- |\n| ', ' | 末尾 |', 'td']
+  ]) {
+    for (const [mark, left, right] of [
+      ['**甲乙**', '**乙**', '**甲**'], ['**单**', '', ''], ['\x60a\x60', '', ''],
+      ['[链接](https://example.org)', '[接](https://example.org)', '[链](https://example.org)'],
+      ['<u>👩‍💻👨‍👩‍👧‍👦</u>', '<u>👨‍👩‍👧‍👦</u>', '<u>👩‍💻</u>'],
+      ['![图](https://images.example/success.png)', '', ''], ['$x$', '', ''], ['<br/>', '', ''],
+    ]) {
+      for (const forward of [true, false]) {
+        const original = prefix + 'abc' + mark + 'def' + suffix;
+        await send({ type: 'load', text: original });
+        const point = await page.locator('#paper ' + selector).first().evaluate((el, forward) => {
+          const range = new Range();
+          range.setStart(forward ? el.firstChild : el.lastChild, forward ? 2 : 1);
+          range.collapse(true);
+          const r = range.getBoundingClientRect();
+          return [r.x, r.y + r.height / 2];
+        }, forward);
+        await page.mouse.click(...point);
+        await page.keyboard.press(forward ? 'ArrowRight' : 'ArrowLeft');
+        if (forward) await page.keyboard.insertText('补');
+        await page.keyboard.press(forward ? 'Delete' : 'Backspace');
+        const result = prefix + 'abc' + (forward ? '补' + left : right) + 'def' + suffix;
+        assert.equal(await snapshot(), result, selector + ' deletes one visible character across ' + mark);
+        await send({ type: 'command', id: 'undo' });
+        assert.equal(await snapshot(), forward ? original.replace('abc', 'abc补') : original);
+      }
+    }
+  }
+  console.log('Passed deletion across styled text, images, formulas, breaks and emoji in paragraphs, lists and tables.');
+}
+
 export async function checkFormatToggles(page, send, snapshot) {
   const load = (text, source = false) => send({ type: 'load', text, source });
   const command = id => send({ type: 'command', id });
