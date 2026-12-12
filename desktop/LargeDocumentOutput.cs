@@ -59,7 +59,7 @@ internal static class LargeDocumentOutput
                     else if (output != null)
                     {
                         var section = Path.Combine(tempDir.FullName, "part.pdf");
-                        await browser.ExportPdfAsync(section, printer);
+                        if (!await browser.ExportPdfAsync(section, printer)) continue;
                         await Task.Run(() =>
                         {
                             using var pages = PdfReader.Open(section, PdfDocumentOpenMode.Import);
@@ -82,7 +82,11 @@ internal static class LargeDocumentOutput
                 if (output != null)
                 {
                     label.Text = "正在合并 PDF 页面…";
-                    if (output.PageCount == 0) output.AddPage();
+                    if (output.PageCount == 0) {
+                        var page = output.AddPage();
+                        page.Size = PdfSharp.PageSize.A4;
+                        if (printer?.Landscape == true) page.Orientation = PdfSharp.PageOrientation.Landscape;
+                    }
                     await Task.Run(() => output.Save(destinationTemp!));
                     stop.Token.ThrowIfCancellationRequested();
                     File.Move(destinationTemp!, destination!, true);
@@ -113,8 +117,16 @@ internal static class LargeDocumentOutput
         var block = new StringBuilder();
         var line = new StringBuilder();
         var context = new BlockContext();
-        bool giant = false, longLine = false, firstLine = true;
+        bool giant = false, longLine = false, firstLine = true, hasHeader = false;
         long offset = 0;
+        Part NextPart(string value)
+        {
+            // The HTML, print and outline parsers each receive a stand-alone
+            // string. A later thematic break cannot open YAML front matter.
+            if (!hasHeader && value.StartsWith("---", StringComparison.Ordinal)) value = "\n" + value;
+            hasHeader = false;
+            return new(value, offset);
+        }
         while (offset < length)
         {
             cancel.ThrowIfCancellationRequested();
@@ -133,27 +145,30 @@ internal static class LargeDocumentOutput
                 var fragment = line.ToString();
                 line.Clear();
                 if (!complete) longLine = true;
-                bool boundary = complete && !longLine && context.AfterLine(fragment.AsSpan().TrimEnd('\n'), firstLine);
+                if (firstLine && complete && !longLine && fragment.TrimEnd() == "---")
+                    hasHeader = HasHeaderEnd(engine, text, length, offset, maximum);
+                bool boundary = complete && !longLine && context.AfterLine(fragment.AsSpan().TrimEnd('\n'), firstLine && hasHeader);
                 if (complete) { firstLine = false; longLine = false; }
                 block.Append(fragment);
                 if (block.Length >= maximum)
                 {
-                    if (batch.Length > 0) { yield return new(batch.ToString(), offset); batch.Clear(); }
-                    yield return new(Literal(block), offset);
+                    if (batch.Length > 0) { yield return NextPart(batch.ToString()); batch.Clear(); }
+                    yield return NextPart(Literal(block));
                     block.Clear();
                     giant = true;
                 }
                 if (!boundary) continue;
                 if (giant)
                 {
-                    if (block.Length > 0) yield return new(Literal(block), offset);
+                    if (block.Length > 0) yield return NextPart(Literal(block));
                     giant = false;
                 }
                 else batch.Append(block);
                 block.Clear();
                 if (batch.Length >= target)
                 {
-                    if (!string.IsNullOrWhiteSpace(batch.ToString())) yield return new(batch.ToString(), offset);
+                    var value = batch.ToString();
+                    if (!string.IsNullOrWhiteSpace(value)) yield return NextPart(value);
                     batch.Clear();
                 }
             }
@@ -161,7 +176,20 @@ internal static class LargeDocumentOutput
         block.Append(line);
         if (giant && block.Length > 0) batch.Append(Literal(block));
         else batch.Append(block);
-        if (batch.Length > 0 && !string.IsNullOrWhiteSpace(batch.ToString())) yield return new(batch.ToString(), length);
+        if (batch.Length > 0 && !string.IsNullOrWhiteSpace(batch.ToString())) yield return NextPart(batch.ToString());
+    }
+
+    private static bool HasHeaderEnd(EngineClient engine, string first, long length, long end, int maximum)
+    {
+        // A lone opening rule must not disable every paragraph boundary in
+        // a large file. Only look ahead as far as a single renderable block.
+        var prefix = end == length ? first : engine.Call(new { op = "read", offset = 0, limit = 3 * maximum })
+            .GetProperty("text").GetString()!;
+        using var lines = new StringReader(prefix);
+        var count = lines.ReadLine()!.Length + 1;
+        while (lines.ReadLine() is { } row && (count += row.Length + 1) < maximum)
+            if (row.TrimEnd() is "---" or "...") return true;
+        return false;
     }
 
     private static string Literal(StringBuilder block) => "    " + block.ToString().Replace("\n", "\n    ") + "\n";
@@ -172,11 +200,11 @@ internal static class LargeDocumentOutput
         int count;
         bool math, yaml;
 
-        public bool AfterLine(ReadOnlySpan<char> line, bool first)
+        public bool AfterLine(ReadOnlySpan<char> line, bool opensHeader)
         {
             var trim = line.Trim();
-            if (first && trim.SequenceEqual("---")) { yaml = true; return false; }
-            if (yaml) { if (trim.SequenceEqual("---") || trim.SequenceEqual("...")) yaml = false; return false; }
+            if (opensHeader) { yaml = true; return false; }
+            if (yaml) { if (line.TrimEnd() is "---" or "...") yaml = false; return false; }
             if (fence != '\0')
             {
                 if (trim.Length >= count && trim.IndexOfAnyExcept(fence) < 0) fence = '\0';

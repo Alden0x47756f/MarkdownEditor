@@ -171,14 +171,17 @@ internal sealed class EditorBrowser : WebView2
         finally { requests.Remove(token); }
     }
 
-    async Task PrepareOutputAsync()
+    async Task<bool> PrepareOutputAsync()
     {
         var response = await RequestAsync("export","exportReady");
+        if (response.TryGetProperty("error", out var error)) throw new IOException("排版失败：" + error.GetString());
+        if (response.TryGetProperty("empty", out var empty) && empty.GetBoolean()) return false;
         if (response.TryGetProperty("missing",out var missing) && missing.GetArrayLength()>0)
             throw new IOException("以下图片未能加载。请检查图片位置或网络连接后重试。\n\n"+
                                     string.Join("\n",missing.EnumerateArray().Take(12).Select(x=>x.GetString())));
         // WebView2 paints the page margins outside CSS with the controller background.
         DefaultBackgroundColor = Color.White;
+        return true;
     }
 
     void FinishOutput()
@@ -190,16 +193,16 @@ internal sealed class EditorBrowser : WebView2
     public async Task<CoreWebView2PrintStatus> PrintDocumentAsync(PrintSelection printer)
     {
         try {
-            await PrepareOutputAsync();
+            if (!await PrepareOutputAsync()) return CoreWebView2PrintStatus.Succeeded;
             return await CoreWebView2.PrintAsync(printer.Apply(CoreWebView2.Environment));
         } finally { FinishOutput(); }
     }
 
-    public async Task ExportPdfAsync(string path, PrintSelection? printer = null)
+    public async Task<bool> ExportPdfAsync(string path, PrintSelection? printer = null)
     {
         string temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,Guid.NewGuid()+".pdf");
         try {
-            await PrepareOutputAsync();
+            if (!await PrepareOutputAsync()) return false;
             var settings = printer?.Apply(CoreWebView2.Environment) ?? CoreWebView2.Environment.CreatePrintSettings();
             // Use A4 directly instead of scaling an A4 layout onto US Letter.
             settings.PageWidth = 210 / 25.4;
@@ -208,6 +211,7 @@ internal sealed class EditorBrowser : WebView2
             settings.ShouldPrintHeaderAndFooter = false;
             if (!await CoreWebView2.PrintToPdfAsync(temp,settings)) throw new IOException("PDF 生成失败。");
             File.Move(temp,path,true);
+            return true;
         } finally { FinishOutput(); File.Delete(temp); }
     }
 }

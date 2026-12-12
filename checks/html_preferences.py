@@ -38,8 +38,10 @@ def check(exe, scratch, fmt, segmented):
     picture = directory / "本地 图.png"
     picture.write_bytes(PNG)
     doc = directory / "公式测试.md"
-    padding = ("<!-- " + "a" * 350 + " -->\n\n") * 210 if segmented else ""
-    doc.write_text("# START-CHECK\n\n$x^2$\n\n[外链](https://example.org/guide)\n\n" + padding
+    # An opening thematic break without a YAML terminator must not swallow
+    # all the following headings or force the document into literal code.
+    padding = ("<!-- " + "a" * 350 + " -->\n\n") * 600 if segmented else ""
+    doc.write_text("---\n\n# START-CHECK\n\n$x^2$\n\n[外链](https://example.org/guide)\n\n" + padding
                    + "![图](<本地 图.png>)\n\n## END-CHECK\n", encoding="utf-8")
     with editor(exe, doc, profile) as (root, pid, _):
         choose(root, pid, "文件", "导出无格式 HTML…")
@@ -50,6 +52,7 @@ def check(exe, scratch, fmt, segmented):
         article.feed(target.read_text(encoding="utf-8-sig"))
         tags = [tag for tag, _ in article.tags]
         assert "START-CHECK" in article.text and "END-CHECK" in article.text
+        assert tags.count("hr") == 1 and "h1" in tags and "h2" in tags and "pre" not in tags
         assert "script" not in tags and not any(a.get("rel") == "stylesheet" for tag, a in article.tags)
         assert any(a.get("href") == "https://example.org/guide" for tag, a in article.tags if tag == "a")
         src = next(a["src"] for tag, a in article.tags if tag == "img" and a.get("alt") == "图")

@@ -176,7 +176,7 @@ function redraw(typingPosition, localEdit = false) {
   active = null;
   resetInlineMap(paper);
   const editableGaps = !readOnly && !sourceMode && !editorOptions.revealMarkupOnFocus;
-  model = layout(doc.text, { ...context, windowSyntax, editableGaps, typingPosition });
+  model = layout(doc.text, { ...context, windowSyntax, hasEarlierPage, editableGaps, typingPosition });
   if (editableGaps && doc.text) model.blocks = withBlankLines(model);
   notifyOutline(model);
   source.hidden = !sourceMode;
@@ -2724,6 +2724,14 @@ async function prepareExport(token, baseUrl, htmlDestination) {
     send('htmlReady', { token, html: await plainHtml(print, baseUrl, htmlDestination) });
     return;
   }
+  // A segment made up only of references, comments or hidden document
+  // properties must not add a blank sheet between two visible chapters.
+  if (context.segmented && ![...print.children].some(section =>
+      !section.querySelector(':scope > .metadata:not([open])') &&
+      (section.childElementCount || section.textContent.trim()))) {
+    send('exportReady', { token, missing: [], empty: true });
+    return;
+  }
   for (const heading of print.querySelectorAll('[id]')) heading.id = 'print-' + heading.id;
   for (const link of print.querySelectorAll('a[href]')) {
     const href = link.getAttribute('href');
@@ -2822,7 +2830,8 @@ bridge?.addEventListener('message', ({ data }) => {
           data.rows > 0 && data.columns * data.rows <= 16384) tableAction('resize', cell, data);
       break;
     }
-    case 'export': prepareExport(data.token, data.baseUrl); break;
+    case 'export': prepareExport(data.token, data.baseUrl)
+      .catch(error => send('exportReady', { token: data.token, error: String(error.message || error) })); break;
     case 'exportHtml': prepareExport(data.token, data.baseUrl, data.outputUrl)
       .catch(error => send('htmlReady', { token: data.token, error: String(error.message || error) })); break;
     case 'exportEnd':

@@ -288,7 +288,7 @@ md.renderer.rules.html_inline = (tokens, i) => {
 };
 
 md.block.ruler.before('hr', 'metadata', (state, line, end, silent) => {
-  if (line !== 0 || state.src.slice(state.bMarks[0], state.eMarks[0]).trimEnd() !== '---') return false;
+  if (line !== 0 || state.env.hasEarlierPage || state.src.slice(state.bMarks[0], state.eMarks[0]).trimEnd() !== '---') return false;
   let close = 1;
   for (; close < end; close++) {
     const row = state.src.slice(state.bMarks[close], state.eMarks[close]).trimEnd();
@@ -482,7 +482,7 @@ export function layout(text, context = {}) {
     md.inline.ruler[enabled ? 'enable' : 'disable'](name);
   }
   const offsets = lineOffsets(text);
-  const env = { sharedReferences: context.sharedReferences };
+  const env = { sharedReferences: context.sharedReferences, hasEarlierPage: context.hasEarlierPage };
   if (context.typingPosition != null) env.typingLine = offsets.findLastIndex(at => at <= context.typingPosition);
   const tokens = parseWindow(text, env, context.windowSyntax);
   const lists = listModel(tokens, text, offsets);

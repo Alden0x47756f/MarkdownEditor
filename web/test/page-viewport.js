@@ -11,6 +11,10 @@ export async function checkViewport(page, send) {
   const position = label => page.getByText(label, { exact: true }).evaluate(el => el.getBoundingClientRect().top);
   const movement = (id, direction) => page.waitForFunction(([id, direction]) =>
     window.records.findLast(r => r.type === 'pageViewport' && r.taskPage === id && r.direction === direction), [id, direction]);
+  await load(39, removed, '---\r\n\r\n# 中途标题\r\n\r\n正文\r\n\r\n---\r\n\r\n末段');
+  assert.equal(await page.locator('#paper .metadata').count(), 0);
+  assert.equal(await page.locator('#paper hr').count(), 2);
+  assert.equal(await page.locator('#paper h1').innerText(), '中途标题');
   await load(40, '', before);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight - innerHeight - 40));
   const forward = await (await movement(40, 1)).jsonValue();

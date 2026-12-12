@@ -55,7 +55,12 @@ def export(executable, directory, port, segmented):
              "![本地图][本地插图]\n\n| TABLE-FIRST | 数量 |\n| --- | --- |\n| 甲 | 3 |\n\n")
     middle = ("## 导出中段\n\nBODY-MIDDLE\n\n[次章外链](https://example.org/second)\n\n"
               f"![网络图](http://127.0.0.1:{port}/remote.png)\n\n| TABLE-SECOND | 数量 |\n| --- | --- |\n| 乙 | 4 |\n\n")
-    padding = ("<!-- " + "x" * 350 + " -->\n\n") * 190 if segmented else ""
+    # Put a pair of rules at the beginning of a later batch, with a whole
+    # invisible batch between chapters. Only the real file header is metadata.
+    padding = ("<!-- " + "x" * 65536 + " -->\n\n") * 2 if segmented else ""
+    if segmented:
+        first = "---\ntitle: HIDDEN-HEADER\n---\n\n" + first
+        middle = "---\n\n" + middle + "---\n\n"
     definitions = '\n\n[本地插图]: <本地 图片.png> "图片标题"\n[首链地址]: https://example.org/first\n'
     graphic = "\n\n> [!NOTE]\n> ==CHECK-ALERT==\n\n```mermaid\nflowchart LR\nA[Draft] --> B[Sent]\n```\n\n"
     path.write_text(first + padding + middle + padding + "## 尾章\n\n$$\nx^2+y^2=z^2\n$$" + graphic + "END-CHECK" + definitions, encoding="utf-8")
@@ -69,6 +74,8 @@ def export(executable, directory, port, segmented):
         with pymupdf.open(target) as doc:
             text = "\n".join(p.get_text() for p in doc)
             assert all(item in text for item in ["导出首段", "TABLE-FIRST", "TABLE-SECOND", "尾章", "END-CHECK"])
+            assert "HIDDEN-HEADER" not in text and "BODY-MIDDLE" in text
+            assert all(p.get_text().strip() for p in doc), "invisible segments must not produce empty pages"
             assert all(item in text for item in ["CHECK-ALERT", "Draft", "Sent"]), text
             assert all(mark not in text for mark in ["[!NOTE]", "==", "flowchart LR"]), text
             assert "尾章" in doc[0].get_text(), "第一页目录缺少最后一段的标题"
