@@ -11,6 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, listIndent, ListRun, formatList } from './lists.js';
 import { afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
+import { editableMarks, expandEmptyMarks, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -179,6 +180,18 @@ function syncInput(event, retainLineEndings = false) {
   }
   const region = active?.region ?? active?.fence;
   if (region && region.value === input.value) return;
+  if (active?.region && !input.value && raw && event?.inputType?.startsWith('delete') && !event.isComposing) {
+    // The editor inside a styled list or cell run contains no delimiters.
+    // Delete both sides along with its last character in a single undo step.
+    const [line, after] = logicalLine(doc.text, range.start);
+    const span = expandEmptyMarks(doc.text.slice(line, after), range.start - line, range.end - line);
+    if (line + span.first < range.start) {
+      doc.replace(line + span.first, line + span.last, '');
+      editAt(line + span.first);
+      changed();
+      return;
+    }
+  }
   const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol)) : textareaEdit(raw, input.value, doc.eol);
   if (!region && retainLineEndings) {
     const endings = raw.slice(delta.start, delta.end).match(/\r\n|\r|\n/g) || [];
@@ -494,9 +507,9 @@ function activateListPart(part, pos, end) {
   const raw = doc.text.slice(part.start, part.end);
   const hit = inlineAt(body, raw, pos - part.start);
   const index = Number(body.closest('.block').dataset.index);
-  if (pos === end && pos === part.end && hit && hit.end < raw.length) {
-    // The visible run ends before closing markup such as ** or a link's URL.
-    // A caret arriving at the source end must type outside that formatting.
+  if (hit && (pos < part.start + hit.start || end > part.start + hit.end)) {
+    // A caret before or after a formatted run must type outside its markers.
+    // A selection spanning multiple runs cannot fit in a single textarea.
     activateRendered(part.start, part.end, body, pos, end, index);
     body.setAttribute('aria-label', '编辑列表项');
     active.listPart = part;
@@ -994,7 +1007,6 @@ function toggleTask(check) {
 
 // Keep the containing heading, quote, list or cell rendered while exposing
 // only the author's original delimiters at the point they clicked.
-const editableMarks = 'strong,b,em,i,u,s,del,mark,sub,sup,code';
 function revealInlineMark(target, point) {
   let mark = target.closest(editableMarks);
   if (!mark || editorOptions.revealMarkupOnFocus || mark.closest('pre,.toc,.metadata,.graphic-preview,eq,eqn')) return false;
@@ -1494,12 +1506,6 @@ function handleListKey(event) {
     if (join) { applyListEdit(join); return true; }
     if (key === 'Delete') return false;
   }
-  const marks = [];
-  if (active?.listPart) {
-    for (let el = input.parentElement; el && !el.hasAttribute('data-list-part'); el = el.parentElement) {
-      if (el.dataset.listMark) marks.push(el.dataset.listMark);
-    }
-  }
   const ones = markdownOptions.orderedStyle === 'one';
   if (key === 'Backspace') {
     const body = input.closest('[data-list-part]');
@@ -1516,8 +1522,11 @@ function handleListKey(event) {
     return true;
   }
   const mode = event.ctrlKey || event.metaKey ? 'paragraph' : event.shiftKey ? 'line' : 'item';
+  const split = key === 'Enter' && active?.listPart
+    ? splitMarks(doc.text, start, end, markRanges(doc.text.slice(part.start, part.end), part.start))
+    : { start, end };
   const edit = key === 'Tab' ? listIndent(parsed, part.item, event.shiftKey, start, end, editorOptions.indent, ones)
-    : listEnter(parsed, part, start, end, doc.eol, mode, marks, { ...editorOptions, ones });
+    : listEnter(parsed, part, split.start, split.end, doc.eol, mode, split, { ...editorOptions, ones });
   applyListEdit(edit);
   return true;
 }
@@ -1922,6 +1931,23 @@ function moveRenderedEdge(event) {
       const at = active.end, eol = gap?.[1] || doc.eol;
       doc.replace(at, at, eol);
       editAt(at + eol.length);
+      changed();
+      return true;
+    }
+  }
+  if (key === 'Enter' && rich.root.matches('section.block') && rich.root.querySelector(editableMarks + ',a,.inline-mark-source')) {
+    const first = selectedPosition(), last = selectedPosition(true);
+    const split = splitMarks(doc.text, first, last, markRanges(rich.raw, active.start));
+    if (split.start !== first || split.end !== last || split.closing || split.opening) {
+      if (split.start === split.end && rich.root.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6)') &&
+          split.start <= active.start + rich.edge(false)) return insertLineBeforeHeading(active.start);
+      const [from, to] = logicalLine(doc.text, first);
+      const line = doc.text.slice(from, to);
+      const eol = line.match(/\r\n|\r|\n/)?.[0] || doc.eol;
+      const quote = split.end < to && /^(?:[ \t]*>[ \t]?)+/.exec(line)?.[0] || '';
+      const insert = split.closing + eol + quote + split.opening;
+      doc.replace(split.start, split.end, insert);
+      editAt(split.start + insert.length);
       changed();
       return true;
     }

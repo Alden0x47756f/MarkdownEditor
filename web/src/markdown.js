@@ -441,6 +441,12 @@ function parseWindow(text, env, syntax) {
   return md.parse(text, env);
 }
 
+// Editing a revealed mark replaces its original DOM element. Parse only its
+// inline source when a command needs the original delimiter boundaries.
+export function inlineMarkup(text) {
+  return md.renderInline(text);
+}
+
 export function layout(text, context = {}) {
   md.options.linkify = prefs.autoLinks;
   for (const [name, enabled] of [['sub', prefs.subscript], ['sup', prefs.superscript], ['mark', prefs.highlight]]) {

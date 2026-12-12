@@ -81,10 +81,6 @@ export function listModel(tokens, text, offsets) {
       const start = firstBody ? item.bodyStart : offsets[first] + (/^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(row)[0].length);
       const part = { id: parts.length, item, start, end: lineEnd(last - 1) };
       item.parts.push(part); parts.push(part);
-      for (const child of token.children) {
-        if (['strong_open', 'em_open', 's_open', 'code_inline'].includes(child.type))
-          child.attrSet('data-list-mark', child.markup);
-      }
       let check = null;
       if (firstBody && item.task !== null) {
         const head = token.children[0];
@@ -255,8 +251,9 @@ export function joinListContinuation(model, item, caret, forward) {
   return { start, end, insert: '', caret: start };
 }
 
-export function listEnter(model, part, start, end, eol, mode = 'item', marks = [], options = {}) {
+export function listEnter(model, part, start, end, eol, mode = 'item', pair = {}, options = {}) {
   const { text, offsets } = model;
+  const { closing = '', opening = '' } = pair;
   const { item } = part;
   if (item.parent?.line === item.line) return null;
   const line = offsets.findLastIndex(offset => offset <= start);
@@ -267,7 +264,7 @@ export function listEnter(model, part, start, end, eol, mode = 'item', marks = [
       const insert = item.quote.trimEnd() + newline + continuation;
       return { start: offsets[line], end, insert, caret: offsets[line] + insert.length };
     }
-    const insert = newline + (mode === 'paragraph' ? item.quote.trimEnd() + newline : '') + continuation;
+    const insert = closing + newline + (mode === 'paragraph' ? item.quote.trimEnd() + newline : '') + continuation + opening;
     return { start, end, insert, caret: start + insert.length };
   }
   if (start === end && !text.slice(item.bodyStart, rowEnd(text, offsets, item.last)).trim()) {
@@ -277,19 +274,8 @@ export function listEnter(model, part, start, end, eol, mode = 'item', marks = [
   const level = alphabetic && item.ordinal >= 26 ? item.parent : item;
   const ordered = /^\d/.test(level.symbol);
   const next = ordered ? (options.ones ? 1 : level.ordinal + 1) + level.symbol.at(-1) : level.symbol;
-  // Split emphasis and inline code on both sides of the new list marker.
-  // At a run boundary, move the split beyond existing delimiters instead.
-  let nested = marks;
-  if (start === end && marks.length) {
-    let n = 0;
-    while (n < marks.length && text.startsWith(marks[n], end)) { end += marks[n++].length; start = end; }
-    if (n === 0) while (n < marks.length && text.slice(start - marks[n].length, start) === marks[n]) {
-      start -= marks[n++].length; end = start;
-    }
-    nested = marks.slice(n);
-  }
-  const insert = nested.join('') + newline + level.quote + level.indent + spacedMarker(next, options) +
-    (level.task === null ? '' : '[ ] ') + [...nested].reverse().join('');
+  const insert = closing + newline + level.quote + level.indent + spacedMarker(next, options) +
+    (level.task === null ? '' : '[ ] ') + opening;
   const edits = [{ start, end, insert }];
   // Inserting earlier in a full alphabet moves the displaced z to the parent list.
   const displaced = alphabetic && level === item && item.list.members.find(member => member.ordinal === 26);

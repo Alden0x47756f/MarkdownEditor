@@ -1,4 +1,5 @@
 import { inlineAt, inlineHit, inlineSpan } from './inline-hit.js';
+import { expandEmptyMarks } from './inline-edit.js';
 import { normalize, rawIndex } from './model.js';
 
 // Preserve the original delimiters on surviving text even when the selection
@@ -131,6 +132,16 @@ export class RenderedEdit {
   // Keep the formatting of the surviving parts, using the actual spelling
   // (including link destinations and HTML tags) from the original document.
   replacement(first, last, text) {
+    if (!text && first < last && this.mark) {
+      const origin = Number(this.mark.dataset.sourceStart);
+      const raw = this.raw.slice(origin);
+      const size = rawIndex(raw, this.mark.textContent.length);
+      if (first >= origin && last <= origin + size) {
+        const inside = expandEmptyMarks(raw.slice(0, size), first - origin, last - origin);
+        first = origin + inside.first;
+        last = origin + inside.last;
+      }
+    }
     if (first === last || (first === 0 && last === this.raw.length))
       return { first, last, insert: text, caret: first + text.length };
     const edge = position => ({ root: this.root, raw: this.raw, base: 0, position,
