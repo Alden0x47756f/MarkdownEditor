@@ -1449,7 +1449,7 @@ function focusDocumentTail(e) {
     (active.rich?.root ?? active.input).focus({ preventScroll: true });
     return true;
   }
-  if (doc.text && !/[\r\n][ \t]*$/.test(doc.text)) return false;
+  if (doc.text && !/[\r\n][ \t]*$/.test(doc.text)) return jumpToDocumentEdge(true);
   editAt(doc.text.length);
   revealCaret();
   return true;
@@ -1496,6 +1496,22 @@ paper.addEventListener('click', e => {
   if (target.closest('.inline-mark-source') && active?.rich?.mark) { active.rich.capture(); return; }
   const hit = document.caretRangeFromPoint(e.clientX, e.clientY);
   if (revealInlineMark(target, hit)) return;
+  // A click in the empty right margin may resolve to the last text node
+  // inside a mark. A subsequent Enter must not move its closing syntax.
+  if (target.matches('section.block > :is(p,h1,h2,h3,h4,h5,h6)') && target.lastChild) {
+    const last = document.createRange();
+    last.selectNodeContents(target);
+    const rects = last.getClientRects();
+    const rect = rects[rects.length - 1];
+    if (rect && e.clientX > rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+      const block = logicalBlock(target.parentElement);
+      if (block) {
+        restoreForClick();
+        editAt(block.end);
+        return;
+      }
+    }
+  }
   // Raw HTML lists do not have Markdown marker positions to edit.
   if (target.closest('li:not([data-list-item])')) return;
   const cell = target.closest('tr[data-table-line] > :is(th,td)');
@@ -2606,7 +2622,45 @@ function moveOutsideTable(cell, forward, vertical) {
   return enterCaretHost(siblingHost(cell.closest('table'), forward), forward, vertical);
 }
 
+// Every editable block is a separate browser editing host. Native Ctrl+End
+// would stop in the current paragraph even if empty rows follow it.
+function jumpToDocumentEdge(end) {
+  cancelEmptyPair('move');
+  restoreForClick();
+  let edge = end ? paper.lastElementChild : paper.firstElementChild;
+  // Front matter must stay at byte zero. Skip it to reach the first body
+  // paragraph, even when the page begins with a hidden reference definition.
+  if (!end && edge?.querySelector(':scope > .metadata')) edge = edge.nextElementSibling ?? edge;
+  const block = edge && model.blocks[Number(edge.dataset.index)];
+  if (block?.type === 'metadata' || (end && edge?.querySelector(':scope > .toc'))) {
+    leaveAfterBlock(doc.text.length);
+  } else if (edge?.querySelector(':scope > .toc')) {
+    openRuleEdge(Number(edge.dataset.index), -1, block);
+  } else if (block?.type === 'paragraph_open' || block?.type === 'heading_open') {
+    // The last glyph may be inside a link or bold span, or before the
+    // underline of a Setext heading. Keep closing delimiters on this line.
+    const prefix = block.type === 'heading_open' && !end
+      ? /^ {0,3}#{1,6}[ \t]/.exec(doc.text.slice(block.start, block.end))?.[0] ?? '' : '';
+    editAt(end ? block.end : block.start + prefix.length);
+  } else {
+    if (edge && !edge.matches('.rule-block,.blank-lines')) {
+      const walker = hostWalker(edge);
+      const host = end ? walker.lastChild() : walker.firstChild();
+      if (host && enterCaretHost(host, !end, false)) return true;
+    }
+    editAt((end ? block?.end : block?.start) ?? (end ? doc.text.length : 0));
+  }
+  revealCaret();
+  return true;
+}
+
 function moveVisualCaret(event) {
+  if (!sourceMode && !active?.region?.cell && !active?.markCell && (event.ctrlKey || event.metaKey) &&
+      !event.shiftKey && !event.altKey &&
+      (event.key === 'Home' || event.key === 'End') &&
+      (paper.contains(event.target) || event.target === document.body) &&
+      (!event.target.matches('input,button,textarea') || event.target === active?.input))
+    return jumpToDocumentEdge(event.key === 'End');
   if (active?.listPart && !active.rich && ['Home', 'End'].includes(event.key) &&
       !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && event.target === active.input) {
     const field = active.input, body = field.closest('[data-list-part]');

@@ -11,6 +11,50 @@ export async function checkBlankLines(page, send, snapshot) {
   };
   for (const revealMarkupOnFocus of [false, true]) {
     await send({ type: 'preferences', editor: { revealMarkupOnFocus } });
+    const article = '# 标题\r\n\r\n中间\r\n\r\n**末段**\r\n\r\n\r\n';
+    await load(article);
+    await page.locator('#paper p').first().click();
+    await key('Control+End');
+    await page.keyboard.insertText('末');
+    assert.equal(await snapshot(), article + '末', 'Ctrl+End reaches the final empty row across blocks');
+    await key('Control+Home');
+    await page.keyboard.insertText('首');
+    assert.equal(await snapshot(), article.replace('标题', '首标题') + '末', 'Ctrl+Home preserves the heading prefix');
+    await key('Control+End');
+    await key('Enter');
+    await key('Control+Home');
+    assert.equal(await snapshot(), article.replace('标题', '首标题') + '末\r\n');
+    for (const tail of ['**末尾**', '## **标题**', '[链接](a.md)', '![图像](https://images.example/a.png)', '正文  ', '末尾\n===']) {
+      const text = '第一段\n\n' + tail;
+      await load(text);
+      await page.locator('#paper p').first().click();
+      await key('Control+End');
+      await key('Enter');
+      await key('Enter');
+      await page.keyboard.insertText('后');
+      assert.equal(await snapshot(), text + '\n\n后', 'Ctrl+End cannot split the final Markdown construct');
+      await load(text);
+      const box = await page.locator('#paper > section').last().boundingBox();
+      await page.mouse.click(box.x + box.width - 3, box.y + box.height / 2);
+      await key('Enter');
+      await key('Enter');
+      await below(false);
+      await page.keyboard.insertText('后');
+      assert.equal(await snapshot(), text + '\n\n后', 'a click past the last glyph leaves the markup intact');
+    }
+    const front = '---\ntitle: 文档\n---\n\n';
+    for (const head of [front, '[ref]: a.md\n\n']) {
+      await load(head + '正文\n\n末段');
+      await page.locator('#paper p').last().click();
+      await key('Control+Home');
+      await page.keyboard.insertText('首');
+      assert.ok((await snapshot()).startsWith(head.trimEnd() + '\n'), 'keep metadata and references intact');
+    }
+    await load('开头\n\n**最后**');
+    await page.locator('#paper p').first().click();
+    await below(false);
+    await page.keyboard.insertText('续写');
+    assert.equal(await snapshot(), '开头\n\n**最后**续写', 'an occupied last row also accepts input below the page');
     for (const eol of ['\n', '\r\n']) {
       const text = '开头' + eol.repeat(2) + '最后一段';
       const end = text + eol.repeat(4);
