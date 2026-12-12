@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, listIndent, ListRun, formatList } from './lists.js';
 import { afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
-import { editableMarks, expandEmptyMarks, markRanges, splitMarks } from './inline-edit.js';
+import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -1391,11 +1391,6 @@ function sourceCodeKey(e, wholeLines = false) {
   return true;
 }
 
-const inlineDelimiters = {
-  bold: ['**', '**'], italic: ['*', '*'], underline: ['<u>', '</u>'], strike: ['~~', '~~'],
-  inlineCode: ['\x60', '\x60'], mathInline: ['$', '$'], link: ['[', ']()']
-};
-
 function formatInline(id) {
   const selection = window.getSelection();
   const range = !sourceMode && selection.rangeCount ? selection.getRangeAt(0) : null;
@@ -1408,7 +1403,7 @@ function formatInline(id) {
     if (first == null || last == null || first >= last) return;
   } else {
     const editor = ensureInput();
-    if (sourceMode || !active?.rich) {
+    if (sourceMode || (!active?.rich && !active?.region)) {
       input = editor;
       first = input.selectionStart;
       last = input.selectionEnd;
@@ -1417,36 +1412,18 @@ function formatInline(id) {
       last = selectedPosition(true);
     }
   }
-  let text = (input ? input.value : doc.text).slice(first, last);
-  // Keep boundary spaces outside new delimiters for portable Markdown.
-  if (text.trim() && id !== 'link') {
-    first += text.length - text.trimStart().length;
-    last -= text.length - text.trimEnd().length;
-    text = text.trim();
-  }
-  let [open, close] = inlineDelimiters[id];
-  if (id === 'inlineCode') {
-    let width = 1;
-    for (const run of text.matchAll(/\x60+/g)) width = Math.max(width, run[0].length + 1);
-    const delimiter = '\x60'.repeat(width);
-    const pad = /^\x60|\x60$/.test(text) ? ' ' : '';
-    open = delimiter + pad;
-    close = pad + delimiter;
-  } else if (id === 'link') {
-    text = text.replace(/[\\[\]]/g, '\\$&');
-  }
-  const replacement = open + text + close;
-  const caret = open.length + (id === 'link' && text ? text.length + 2 : 0);
-  const selectionEnd = caret + (id === 'link' ? 0 : text.length);
+  const edit = formatSelection(input ? input.value : doc.text, first, last, id);
+  if (!edit) return;
+  const caret = edit.first + edit.left, selectionEnd = edit.first + edit.insert.length - edit.right;
   if (input) {
-    input.setRangeText(replacement, first, last, 'end');
-    input.setSelectionRange(first + caret, first + selectionEnd);
-    syncInput();
+    input.setRangeText(edit.insert, edit.first, edit.last, 'end');
+    input.setSelectionRange(caret, selectionEnd);
+    syncInput(null, true);
     return;
   }
   const gap = active?.pendingGap || '';
-  doc.replace(first, last, gap + replacement);
-  editAt(first + gap.length + caret, first + gap.length + selectionEnd, !text);
+  doc.replace(edit.first, edit.last, gap + edit.insert);
+  editAt(gap.length + caret, gap.length + selectionEnd, first === last);
   changed();
 }
 

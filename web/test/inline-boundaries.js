@@ -1,5 +1,85 @@
 import assert from 'node:assert/strict';
 
+export async function checkFormatToggles(page, send, snapshot) {
+  const load = (text, source = false) => send({ type: 'load', text, source });
+  const command = id => send({ type: 'command', id });
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const [id, expected] of [
+    ['bold', '**ABC**'], ['italic', '*ABC*'], ['underline', '<u>ABC</u>'],
+    ['strike', '~~ABC~~'], ['inlineCode', '\x60ABC\x60']
+  ]) {
+    for (const [prefix, suffix, selector] of [
+      ['前', '后', 'p'], ['- 前', '后', '[data-list-part]'],
+      ['| 名称 |\r\n| --- |\r\n| 前', '后 |', 'td'], ['# 前', '后', null]
+    ]) {
+      const original = prefix + 'ABC' + suffix;
+      await load(original, !selector);
+      if (selector) await page.locator('#paper ' + selector).evaluate(el => {
+        getSelection().setBaseAndExtent(el.firstChild, 4, el.firstChild, 1);
+      });
+      else await page.locator('#source').evaluate(el => el.setSelectionRange(3, 6));
+      await command(id);
+      assert.equal(await snapshot(), prefix + expected + suffix);
+      await command(id);
+      assert.equal(await snapshot(), original, 'toggle ' + id + ' in ' + selector);
+      await command('undo');
+      assert.equal(await snapshot(), prefix + expected + suffix);
+    }
+  }
+  for (const [original, formatted] of [
+    ['甲12\r\n\r\n乙34', '甲**12**\r\n\r\n**乙3**4'],
+    ['# 甲12\r\n\n## 乙34', '# 甲**12**\r\n\n## **乙3**4'],
+    ['- 甲12\n- [x] 乙34', '- 甲**12**\n- [x] **乙3**4'],
+    ['> 甲12\r\n> \r\n> 乙34', '> 甲**12**\r\n> \r\n> **乙3**4'],
+    ['甲12\n\n~~~js\nx\n~~~\n\n乙34', '甲**12**\n\n~~~js\nx\n~~~\n\n**乙3**4']
+  ]) {
+    await load(original);
+    await page.locator('#paper').evaluate(el => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let left, right;
+      while (walker.nextNode()) {
+        if (walker.currentNode.data === '甲12') left = walker.currentNode;
+        if (walker.currentNode.data === '乙34') right = walker.currentNode;
+      }
+      getSelection().setBaseAndExtent(left, 1, right, 2);
+    });
+    await command('bold');
+    assert.equal(await snapshot(), formatted);
+    assert.equal(await page.locator('#paper strong').count(), 2);
+    await command('bold');
+    assert.equal(await snapshot(), original, 'toggle across blocks');
+    await command('undo');
+    assert.equal(await snapshot(), formatted);
+    await command('undo');
+    assert.equal(await snapshot(), original);
+  }
+  for (const [original, id, formatted] of [
+    ['**ABC**', 'italic', '***ABC***'],
+    ['*ABC*', 'bold', '***ABC***'],
+    ['\x60ABC\x60', 'bold', '**\x60ABC\x60**']
+  ]) {
+    await load(original);
+    await page.locator('#paper p').evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el.firstElementChild);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    await command(id);
+    assert.equal(await snapshot(), formatted);
+    await command(id);
+    assert.equal(await snapshot(), original);
+  }
+  await load('**甲** 中间 **乙**');
+  await command('selectAll');
+  await command('bold');
+  assert.equal(await snapshot(), '**甲 中间 乙**');
+  await command('undo');
+  assert.equal(await snapshot(), '**甲** 中间 **乙**');
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
+  console.log('Passed inline format toggles, multiline wrapping and protected Markdown prefixes.');
+}
+
 export async function checkInlineBreaks(page, send, snapshot) {
   const load = text => send({ type: 'load', text });
   const undo = () => send({ type: 'command', id: 'undo' });

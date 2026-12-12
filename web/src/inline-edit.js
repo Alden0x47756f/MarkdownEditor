@@ -1,15 +1,21 @@
-import { inlineMarkup } from './markdown.js';
+import { inlineMarkup, textLineRanges } from './markdown.js';
+import { logicalLine } from './editor-preferences.js';
 import { inlineSpan } from './inline-hit.js';
 
 export const editableMarks = 'strong,b,em,i,u,s,del,mark,sub,sup,code';
+export const inlineDelimiters = {
+  bold: ['**', '**'], italic: ['*', '*'], underline: ['<u>', '</u>'], strike: ['~~', '~~'],
+  inlineCode: ['\x60', '\x60'], mathInline: ['$', '$'], link: ['[', ']()']
+};
+const tags = { bold: ['STRONG', 'B'], italic: ['EM', 'I'], underline: ['U'], strike: ['S', 'DEL'], inlineCode: ['CODE'] };
 
 // Collect pairs from the same parser as the preview. For example, a closing
 // link includes its destination, and the two sides of <u> have different widths.
 export function markRanges(raw, base = 0) {
   if (!/[*_~\x60<\[=^]/.test(raw)) return [];
   const template = document.createElement('template');
-  template.innerHTML = inlineMarkup(raw);
-  const root = template.content;
+  const root = template.content.appendChild(document.createElement('div'));
+  root.innerHTML = inlineMarkup(raw);
   const spans = [];
   for (const node of root.querySelectorAll(editableMarks + ',a')) {
     const span = inlineSpan(root, raw, node);
@@ -45,4 +51,110 @@ export function expandEmptyMarks(raw, first, last) {
     }
   }
   return { first, last };
+}
+
+function formatRun(raw, first, last, id) {
+  let text = raw.slice(first, last);
+  if (text.trim() && id !== 'link') {
+    first += text.length - text.trimStart().length;
+    last -= text.length - text.trimEnd().length;
+    text = text.trim();
+  }
+  let [open, close] = inlineDelimiters[id];
+  if (text && tags[id]) {
+    const [from] = logicalLine(raw, first);
+    const [, to] = logicalLine(raw, last);
+    const spans = markRanges(raw.slice(from, to), from);
+    for (const span of spans) {
+      if (!tags[id].includes(span.tag)) {
+        // Inside a code span other Markdown characters are literal. Style
+        // the whole span when the whole visible code string was selected.
+        if (span.tag === 'CODE' && first === span.inner && last === span.insideEnd) {
+          first = span.first;
+          last = span.last;
+          text = raw.slice(first, last);
+        }
+        continue;
+      }
+      // On a drag across blocks either outer delimiter can be included in
+      // the source range even though the user only sees the styled text.
+      if ((first === span.first || first === span.inner) && (last === span.last || last === span.insideEnd)) {
+        first = span.inner;
+        last = span.insideEnd;
+        text = raw.slice(first, last);
+      }
+      if (span.inner > first || span.insideEnd < last) continue;
+      // Nested pairs may share all their visible text. Removing just the
+      // requested style leaves inner pairs and the visible selection intact.
+      let nested = span;
+      while (nested.inner < first && nested.insideEnd > last) {
+        const child = spans.find(s => s.first === nested.inner && s.last === nested.insideEnd);
+        if (!child) break;
+        nested = child;
+      }
+      if (first >= nested.inner && last <= nested.insideEnd &&
+          !raw.slice(nested.inner, first).trim() && !raw.slice(last, nested.insideEnd).trim()) {
+        let a = span.inner, b = span.insideEnd;
+        if (span.tag === 'CODE' && raw[a] === ' ' && raw[b - 1] === ' ' && raw.slice(a, b).trim()) {
+          a++; b--;
+        }
+        return { first: span.first, last: span.last, insert: raw.slice(a, b),
+          left: Math.max(0, first - a), right: Math.max(0, b - last) };
+      }
+      // Remove a full pair, or close and reopen a style around a partial selection.
+      open = first === span.inner ? '' : raw.slice(span.insideEnd, span.last);
+      close = last === span.insideEnd ? '' : raw.slice(span.first, span.inner);
+      if (!open) first = span.first;
+      if (!close) last = span.last;
+      return { first, last, insert: open + text + close, left: open.length, right: close.length };
+    }
+    // Mixed selections should become a single run, e.g. "bold / plain /
+    // bold". Enclosing already styled edges in another pair leaves four stars.
+    const covered = spans.filter(span => tags[id].includes(span.tag) &&
+      first <= span.inner && last >= span.insideEnd);
+    if (covered.length) {
+      const pairs = covered.flatMap(s => [[s.first, s.inner], [s.insideEnd, s.last]]).sort((a, b) => a[0] - b[0]);
+      first = Math.min(first, pairs[0][0]);
+      last = Math.max(last, pairs.at(-1)[1]);
+      let cursor = first;
+      text = '';
+      for (const [a, b] of pairs) {
+        text += raw.slice(cursor, a);
+        cursor = b;
+      }
+      text += raw.slice(cursor, last);
+    }
+  }
+  if (!text && raw.slice(0, first).endsWith(open) && raw.startsWith(close, last)) {
+    return { first: first - open.length, last: last + close.length, insert: '', left: 0, right: 0 };
+  }
+  if (id === 'inlineCode') {
+    let width = 1;
+    for (const run of text.matchAll(/\x60+/g)) width = Math.max(width, run[0].length + 1);
+    const delimiter = '\x60'.repeat(width);
+    const pad = /^\x60|\x60$/.test(text) ? ' ' : '';
+    open = delimiter + pad;
+    close = pad + delimiter;
+  } else if (id === 'link') {
+    text = text.replace(/[\\[\]]/g, '\\$&');
+  } else if (id === 'mathInline' && text && raw[first - 1] === '$' && raw[last] === '$' &&
+             raw[first - 2] !== '$' && raw[last + 1] !== '$') {
+    return { first: first - 1, last: last + 1, insert: text, left: 0, right: 0 };
+  }
+  const insert = open + text + close;
+  const left = open.length + (id === 'link' && text ? text.length + 2 : 0);
+  return { first, last, insert, left, right: id === 'link' ? insert.length - left : close.length };
+}
+
+export function formatSelection(raw, first, last, id) {
+  if (!/[\r\n]/.test(raw.slice(first, last))) return formatRun(raw, first, last, id);
+  const edits = textLineRanges(raw, first, last).map(([a, b]) => formatRun(raw, a, b, id));
+  if (!edits.length) return null;
+  const output = [];
+  let end = edits[0].first;
+  for (const edit of edits) {
+    output.push(raw.slice(end, edit.first), edit.insert);
+    end = edit.last;
+  }
+  return { first: edits[0].first, last: end, insert: output.join(''), left: edits[0].left, right: edits.at(-1).right };
 }

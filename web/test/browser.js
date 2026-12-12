@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { checkWriting } from './writing.js';
 import { checkTyping } from './typing.js';
-import { checkInlineBreaks } from './inline-boundaries.js';
+import { checkInlineBreaks, checkFormatToggles } from './inline-boundaries.js';
 import { checkComposition, checkModeSelection } from './composition.js';
 import { checkArrowNavigation } from './arrow-navigation.js';
 import { checkRenderedEditing } from './rendered-edit.js';
@@ -66,6 +66,7 @@ try {
   await checkBlockBoundaries(page, send, snapshot);
   await checkTyping(page, send, snapshot);
   await checkInlineBreaks(page, send, snapshot);
+  await checkFormatToggles(page, send, snapshot);
   await checkComposition(page, send, snapshot);
   await checkModeSelection(page, send, snapshot);
   await checkListBreaks(page, send, snapshot);

@@ -447,6 +447,35 @@ export function inlineMarkup(text) {
   return md.renderInline(text);
 }
 
+// Source ranges which can accept an inline style. Token maps exclude things
+// like fence contents, Setext underlines and table delimiters. The original
+// offsets retain CRLF and the indentation of quoted and nested list items.
+export function textLineRanges(text, first, last) {
+  const offsets = lineOffsets(text);
+  const tokens = md.parse(text, {});
+  const ranges = [];
+  for (const [i, token] of tokens.entries()) {
+    if (token.type !== 'inline' || !token.map ||
+        !['paragraph_open', 'heading_open'].includes(tokens[i - 1]?.type)) continue;
+    const [line, after] = token.map;
+    if (offsets[line] >= last || offsets[after] <= first || /^\[toc\]$/i.test(token.content.trim())) continue;
+    const rows = token.content.split('\n');
+    for (let n = line; n < after; n++) {
+      const source = text.slice(offsets[n], contentEnd(text, offsets[n], offsets[n + 1]));
+      let body = rows[n - line]?.trim();
+      if (!body) continue;
+      if (n === line && tokens[i - 2]?.type === 'list_item_open')
+        body = body.replace(/^\[[ xX]\][ \t]+/, '');
+      const index = source.lastIndexOf(body);
+      if (index < 0) continue;
+      const start = offsets[n] + index;
+      const a = Math.max(first, start), b = Math.min(last, start + body.length);
+      if (a < b) ranges.push([a, b]);
+    }
+  }
+  return ranges;
+}
+
 export function layout(text, context = {}) {
   md.options.linkify = prefs.autoLinks;
   for (const [name, enabled] of [['sub', prefs.subscript], ['sup', prefs.superscript], ['mark', prefs.highlight]]) {
