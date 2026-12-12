@@ -122,6 +122,22 @@ def check(executable, directory):
         win32gui.SendMessage(path, win32con.WM_SETTEXT, 0, "素材")
         click("快捷键")
         assert settings()["ImageFolder"] == "素材"
+        # Invalid drafts must block leaving a visible field, but cannot trap
+        # the user after switching to a rule which hides that field.
+        click("图像")
+        win32gui.SendMessage(path, win32con.WM_SETTEXT, 0, "素材|无效")
+        click("外观")
+        assert win32gui.IsWindowVisible(path) and settings()["ImageFolder"] == "素材"
+        choose_setting("复制到指定路径", "上传图片")
+        wait_for(lambda: not win32gui.IsWindowVisible(path))
+        endpoint = wait_for(lambda: next((h for h in visible_children(root) if ".edit." in win32gui.GetClassName(h).lower()), None))
+        win32gui.SendMessage(endpoint, win32con.WM_SETTEXT, 0, "incomplete-url")
+        click("外观")
+        assert win32gui.IsWindowVisible(endpoint)
+        choose_setting("上传图片", "无特殊操作")
+        wait_for(lambda: not win32gui.IsWindowVisible(endpoint))
+        click("快捷键")
+        assert button("恢复默认快捷键") and settings()["ImageFolder"] == "素材" and not settings()["ImageUploadEndpoint"]
         scroll = wait_for(lambda: next((h for h in visible_children(root) if ".scrollbar." in win32gui.GetClassName(h).lower()), None))
         grid = win32gui.GetParent(scroll)
         # The first real command row is immediately below the 36-DIP header.
@@ -132,8 +148,16 @@ def check(executable, directory):
         keys = HwndWrapper(grid)
         keys.send_keystrokes("^s")
         wait_for(lambda: any("已分配给" in win32gui.GetWindowText(h) for h in visible_children(root)))
+        # Another window commits a binding while this shortcut grid is open.
+        other = settings()
+        other["Shortcuts"]["open"] = win32con.VK_F7
+        profile.write_text(json.dumps(other), encoding="utf-8")
+        keys.send_keystrokes("{F7}")
+        wait_for(lambda: any("已分配给「打开" in win32gui.GetWindowText(h) for h in visible_children(root)))
+        assert settings()["Shortcuts"] == {"open": win32con.VK_F7}
         keys.send_keystrokes("{F8}")
         wait_for(lambda: settings()["Shortcuts"].get("new") == win32con.VK_F8)
+        assert settings()["Shortcuts"]["open"] == win32con.VK_F7
         keys.send_keystrokes("{DELETE}")
         wait_for(lambda: settings()["Shortcuts"].get("new") == 0)
         click("恢复默认快捷键")

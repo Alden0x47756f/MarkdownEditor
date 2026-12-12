@@ -52,6 +52,25 @@ try {
     $a.Write()
     if ((Open-Profile).ZoomPercent -ne 125) { throw 'Retry lost the pending zoom change' }
     'PASS multi-window settings, nested and unknown properties, recent history, appearance and I/O retry.'
+
+    # A bad field in an older profile must not invalidate the other choices
+    # or make every subsequent save appear to be lost on restart.
+    [IO.File]::WriteAllText($path, '{"Theme":"apple","NightMode":true,"CustomFontSize":24,"ZoomPercent":"bad","Recent":[null,7,"note.md"],"Shortcuts":{"open":118,"pdf":"invalid"},"Editor":{"copyLine":true,"indent":false,"future":"keep"},"Markdown":{"codeIndent":null,"highlight":true}}')
+    $prefs = Open-Profile
+    $prefs.Sidebar = $false
+    $prefs.Write()
+    $prefs = Open-Profile
+    if ($prefs.Theme -ne 'apple' -or !$prefs.NightMode -or $prefs.CustomFontSize -ne 24 -or $prefs.Sidebar) { throw 'Lost unrelated preferences' }
+    if (!$prefs.Editor.CopyLine -or !$prefs.Markdown.Highlight -or $prefs.ZoomPercent -ne 100 -or $prefs.Editor.Indent -ne 2 -or $prefs.Markdown.CodeIndent -ne 4) { throw 'Invalid nested property fallback' }
+    if (($prefs.Recent -join ',') -ne 'note.md' -or $prefs.Shortcuts['open'] -ne 118 -or $prefs.Shortcuts.ContainsKey('pdf')) { throw 'Lost valid history or shortcut entries' }
+    if (([IO.File]::ReadAllText($path) | ConvertFrom-Json).Editor.future -ne 'keep') { throw 'Lost an extension while recovering settings' }
+    [IO.File]::WriteAllText($path, '{"Shortcuts":null,"Recent":null,"Editor":null,"Markdown":null}')
+    $prefs = Open-Profile
+    if ($null -eq $prefs.Shortcuts -or $null -eq $prefs.Recent -or $null -eq $prefs.Editor -or $null -eq $prefs.Markdown) { throw 'Null preference containers' }
+    [IO.File]::WriteAllText($path, '{"Shortcuts":{"new":119,"open":119,"cut":0,"copy":0}}')
+    $prefs = Open-Profile
+    if ($prefs.Shortcuts['open'] -ne 119 -or $prefs.Shortcuts.ContainsKey('new') -or $prefs.Shortcuts.Count -ne 3) { throw 'Conflicting legacy bindings or lost disabled commands' }
+    'PASS isolated recovery of invalid settings and null containers across a restart.'
 } finally {
     $env:MARKDOWNEDITOR_PROFILE_DIR = $previous
     foreach ($file in @('settings.json','appearance.json')) {

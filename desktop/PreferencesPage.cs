@@ -23,7 +23,6 @@ internal sealed partial class PreferencesPage : UserControl
     readonly List<(Button Tab, Control View)> sections = [];
     readonly List<Button> actionButtons = [];
     readonly Font bodyFont, titleFont, headingFont, strongFont, closeFont;
-    readonly Dictionary<string,int> bindings;
     ThemePalette palette;
     int selected = -1, shortcutDpi;
     bool ready, syncing;
@@ -50,7 +49,6 @@ internal sealed partial class PreferencesPage : UserControl
         this.setAppearance = setAppearance;
         this.configureAssociation = configureAssociation;
         this.close = close;
-        bindings = new(settings.Shortcuts);
         Name = "Preferences";
         AccessibleName = "偏好设置";
         Dock = DockStyle.Fill;
@@ -119,11 +117,7 @@ internal sealed partial class PreferencesPage : UserControl
         rows.Controls.Add(shortcuts, 0, 1);
         var reset = ActionButton("恢复默认快捷键");
         reset.Margin = new(0, 10, 0, 0);
-        reset.Click += (_, _) => {
-            bindings.Clear();
-            foreach (DataGridViewRow row in shortcuts.Rows) row.Cells[2].Value = Commands.KeyText(((MenuAction)row.Tag!).Shortcut);
-            TrySave();
-        };
+        reset.Click += (_, _) => ChangeShortcut(null, Keys.None);
         rows.Controls.Add(reset, 0, 2);
         return rows;
     }
@@ -213,7 +207,7 @@ internal sealed partial class PreferencesPage : UserControl
 
     bool BindKey(Keys keys)
     {
-        if (shortcuts.CurrentRow is not { Tag: MenuAction cmd } row) return false;
+        if (shortcuts.CurrentRow is not { Tag: MenuAction cmd }) return false;
         var key = keys & Keys.KeyCode;
         if (key is Keys.Tab or Keys.Escape ||
             ((keys & Keys.Modifiers) == 0 && key is Keys.Up or Keys.Down or Keys.Left or Keys.Right or Keys.PageDown or Keys.PageUp or Keys.Home or Keys.End))
@@ -221,49 +215,51 @@ internal sealed partial class PreferencesPage : UserControl
         if (key is Keys.ShiftKey or Keys.ControlKey or Keys.Menu) return true;
         if (keys == Keys.Delete) keys = Keys.None;
         else if ((keys & Keys.Modifiers) == 0 && (key < Keys.F1 || key > Keys.F24)) return true;
-        var duplicate = Commands.All.FirstOrDefault(c => c.Id != cmd.Id && keys != Keys.None &&
-            Commands.EffectiveShortcut(c, bindings) == keys);
-        if (duplicate != null) {
-            feedback.Text = $"这个快捷键已分配给「{duplicate.Title}」。请先清除该命令的快捷键。";
-            return true;
-        }
-        if (keys == cmd.Shortcut) bindings.Remove(cmd.Id);
-        else bindings[cmd.Id] = (int)keys;
-        foreach (DataGridViewRow item in shortcuts.Rows)
-            item.Cells[2].Value = Commands.KeyText(Commands.EffectiveShortcut((MenuAction)item.Tag!, bindings));
-        TrySave();
+        ChangeShortcut(cmd, keys);
         return true;
+    }
+
+    void ChangeShortcut(MenuAction? command, Keys keys)
+    {
+        try {
+            var duplicate = settings.ChangeShortcut(command, keys);
+            feedback.Text = duplicate == null ? "" : $"这个快捷键已分配给「{duplicate.Title}」。请先清除该命令的快捷键。";
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            feedback.Text = "设置未能保存：" + e.Message;
+        }
+        foreach (DataGridViewRow item in shortcuts.Rows)
+            item.Cells[2].Value = Commands.KeyText(settings.Shortcut((MenuAction)item.Tag!));
+        shortcutsChanged();
     }
 
     public bool TrySave()
     {
         if (!TrySaveImageEndpoint() || !CommitFontSize() || !WritePreferences()) return false;
-        var folder = image.Text.Trim();
-        if (folder.Length == 0) folder = ".";
-        try {
-            var full = Path.GetFullPath(folder);
-            string tail = full[(Path.GetPathRoot(full)?.Length ?? 0)..];
-            if (tail.Split(Path.DirectorySeparatorChar).Any(part => part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
-                throw new ArgumentException("目录名包含无效字符。");
-        } catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException) {
-            feedback.Text = "图片目录无效：" + e.Message;
-            return false;
+        var folder = settings.ImageFolder;
+        if (image.Visible) {
+            folder = image.Text.Trim();
+            if (folder.Length == 0) folder = ".";
+            try {
+                var full = Path.GetFullPath(folder);
+                string tail = full[(Path.GetPathRoot(full)?.Length ?? 0)..];
+                if (tail.Split(Path.DirectorySeparatorChar).Any(part => part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
+                    throw new ArgumentException("目录名包含无效字符。");
+            } catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException) {
+                feedback.Text = "图片目录无效：" + e.Message;
+                return false;
+            }
         }
 
-        bool keysChanged = settings.Shortcuts.Count != bindings.Count || bindings.Any(pair =>
-            !settings.Shortcuts.TryGetValue(pair.Key, out var key) || key != pair.Value);
-        if (folder != settings.ImageFolder || lowMemory.Checked != settings.LowMemory || keysChanged) {
-            var previous = (settings.ImageFolder, settings.LowMemory, settings.Shortcuts);
+        if (folder != settings.ImageFolder || lowMemory.Checked != settings.LowMemory) {
+            var previous = (settings.ImageFolder, settings.LowMemory);
             settings.ImageFolder = folder;
             settings.LowMemory = lowMemory.Checked;
-            if (keysChanged) settings.Shortcuts = new(bindings);
             try { settings.Write(); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-                (settings.ImageFolder, settings.LowMemory, settings.Shortcuts) = previous;
+                (settings.ImageFolder, settings.LowMemory) = previous;
                 feedback.Text = "设置未能保存：" + e.Message;
                 return false;
             }
-            if (keysChanged) shortcutsChanged();
         }
         feedback.Text = "";
         return true;

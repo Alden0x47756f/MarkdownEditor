@@ -132,8 +132,57 @@ internal sealed partial class AppSettings
         // Readers hold the old file open across an atomic replacement.
         try {
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return JsonNode.Parse(input) as JsonObject;
+            using var document = JsonDocument.Parse(input);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                ? ReadValues(document.RootElement, Defaults.Value) : null;
         } catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException) { return null; }
+    }
+
+    // An incompatible field should not reset every option on startup. Check the
+    // types of known fields independently and retain extensions from other versions.
+    static JsonObject ReadValues(JsonElement source, JsonObject defaults)
+    {
+        var result = new JsonObject();
+        foreach (var field in source.EnumerateObject()) {
+            string key = field.Name;
+            var value = field.Value;
+            if (defaults.TryGetPropertyValue(key, out var sample)) {
+                if (key == nameof(Shortcuts)) {
+                    if (value.ValueKind != JsonValueKind.Object) continue;
+                    var keys = new JsonObject();
+                    foreach (var binding in value.EnumerateObject())
+                        if (binding.Value.ValueKind == JsonValueKind.Number && binding.Value.TryGetInt32(out int code))
+                            keys[binding.Name] = code;
+                    // Older windows could save two actions with the same key.
+                    // Preserve the action the menu actually dispatched (last wins).
+                    var assigned = new HashSet<int>();
+                    foreach (var command in Commands.All.Reverse())
+                        if (keys[command.Id] is JsonValue item && item.TryGetValue<int>(out var code)
+                            && code != 0 && !assigned.Add(code)) keys.Remove(command.Id);
+                    result[key] = keys;
+                    continue;
+                }
+                if (key == nameof(Recent)) {
+                    if (value.ValueKind == JsonValueKind.Array)
+                        result[key] = JsonSerializer.SerializeToNode(value.EnumerateArray()
+                            .Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()));
+                    continue;
+                }
+                if (sample is JsonObject nested) {
+                    if (value.ValueKind == JsonValueKind.Object) result[key] = ReadValues(value, nested);
+                    continue;
+                }
+                bool valid = sample?.GetValueKind() switch {
+                    JsonValueKind.Number => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _),
+                    JsonValueKind.True or JsonValueKind.False => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                    JsonValueKind.String => value.ValueKind == JsonValueKind.String,
+                    _ => value.ValueKind is JsonValueKind.String or JsonValueKind.Null
+                };
+                if (!valid) continue;
+            }
+            result[key] = JsonSerializer.SerializeToNode(value);
+        }
+        return result;
     }
     static T? Decode<T>(JsonObject? value) where T : class
     {
@@ -196,11 +245,37 @@ internal sealed partial class AppSettings
 
     public void Write() => WithProfileLock(() => WriteLocked());
 
-    JsonObject WriteLocked()
+    // A second window may have assigned this key since the grid opened. Read,
+    // check and commit under one lock, including when resetting all shortcuts.
+    internal MenuAction? ChangeShortcut(MenuAction? command, Keys keys)
+    {
+        MenuAction? conflict = null;
+        WithProfileLock(() => {
+            var disk = ReadObject(FileName);
+            if (disk != null) {
+                Shortcuts = Decode<Dictionary<string,int>>(disk[nameof(Shortcuts)] as JsonObject) ?? [];
+                if (lastSaved != null) lastSaved[nameof(Shortcuts)] = Snapshot(Shortcuts);
+            }
+            if (command != null && keys != Keys.None) {
+                conflict = Commands.All.FirstOrDefault(c => c.Id != command.Id && Shortcut(c) == keys);
+                if (conflict != null) return;
+            }
+            var previous = Shortcuts;
+            Shortcuts = new(previous);
+            if (command == null) Shortcuts.Clear();
+            else if (command.Shortcut == keys) Shortcuts.Remove(command.Id);
+            else Shortcuts[command.Id] = (int)keys;
+            try { WriteLocked(disk); }
+            catch { Shortcuts = previous; throw; }
+        });
+        return conflict;
+    }
+
+    JsonObject WriteLocked(JsonObject? existing = null)
     {
         var before = lastSaved ?? Defaults.Value;
         var current = Snapshot(this);
-        var disk = ReadObject(FileName) ?? legacyProfile?.DeepClone().AsObject() ?? before.DeepClone().AsObject();
+        var disk = existing ?? ReadObject(FileName) ?? legacyProfile?.DeepClone().AsObject() ?? before.DeepClone().AsObject();
         // Seed appearance from this window's migrated baseline on the first unified save.
         if (!disk.ContainsKey(nameof(Theme))) disk[nameof(Theme)] = before[nameof(Theme)]?.DeepClone();
         if (!disk.ContainsKey(nameof(NightMode))) disk[nameof(NightMode)] = before[nameof(NightMode)]?.DeepClone();

@@ -57,6 +57,9 @@ internal sealed partial class PreferencesPage
 
     bool TrySaveImageEndpoint()
     {
+        // Switching away from uploads can hide a partially typed URL. Keep the
+        // last saved value and let the user leave the page or resume it later.
+        if (!imageEndpoint.Visible) return true;
         var endpoint = imageEndpoint.Text.Trim();
         if (endpoint == settings.ImageUploadEndpoint) return true;
         if (endpoint.Length != 0 && !ImageInsertion.IsWebUrl(endpoint, out _)) {
