@@ -1,6 +1,6 @@
 import { markdownOptions as prefs } from './markdown-options.js';
 
-export function numberCode(body, text) {
+export function numberCode(body, text, wrap = prefs.codeWrap) {
   let gutter = body.querySelector('.code-gutter');
   if (!prefs.codeNumbers) { gutter?.remove(); return; }
   if (!gutter) {
@@ -16,7 +16,7 @@ export function numberCode(body, text) {
     // Mirror logical row height only when wrapping; labels remain outside
     // selectable code and follow the same breaks in preview and edit mode.
     // Generated content mirrors wrapping without adding text to DOM ranges.
-    if (prefs.codeWrap) line.dataset.mirror = row || '\u200b';
+    if (wrap) line.dataset.mirror = row || '\u200b';
     return line;
   }));
   body.style.setProperty('--gutter-digits', String(rows.length).length);

@@ -36,7 +36,8 @@
 .manuscript.number-code.wrap-code .code-body { width: calc(100% - var(--gutter-digits, 2) * 1ch - 1.4em); }
 .code-gutter { pointer-events: none; user-select: none; position: absolute; inset: 0; overflow: visible; }
 .code-gutter > span { display: block; position: relative; min-height: 1lh; color: transparent; }
-.code-gutter > span[data-mirror]::after { content: attr(data-mirror); }
+/* Measure wrapped lines without leaving a second text layer in the PDF. */
+.code-gutter > span[data-mirror]::after { content: attr(data-mirror); visibility: hidden; }
 .code-gutter > span::before {
   content: attr(data-line); position: absolute; right: calc(100% + .9em); color: var(--muted);
   font-variant-numeric: tabular-nums; white-space: nowrap;

@@ -44,7 +44,40 @@ async function appearance(page, selector) {
   });
 }
 
+async function checkPrintWidths(page, send, snapshot) {
+  const sum = Array.from({ length: 40 }, (_, i) => 'x_{' + i + '}').join('+');
+  const matrix = '\\begin{pmatrix}' + 'ABCDE & '.repeat(16) + 'Q\\end{pmatrix}';
+  const table = '|' + ' A |'.repeat(24) + '\n|' + ' --- |'.repeat(24) + '\n|' + ' 甲 |'.repeat(24);
+  const text = ['$$\n' + sum + '\n$$', '$$\n' + matrix + '\n$$', '行内 $' + matrix + '$',
+    table, '~~~js\n' + 'W'.repeat(300) + '\nsecond\n~~~'].join('\n\n');
+  const viewport = page.viewportSize();
+  await send({ type: 'preferences', markdown: { inlineMath: true, mathNumbers: 'all', codeNumbers: true, codeWrap: false } });
+  await send({ type: 'load', text });
+  await send({ type: 'export', token: 'print-width' });
+  await page.waitForFunction(() => window.records.some(r => r.type === 'exportReady' && r.token === 'print-width'));
+  await page.setViewportSize({ width: 658, height: 980 }); // 174 mm print area
+  await page.emulateMedia({ media: 'print' });
+  const result = await page.locator('#print').evaluate(root => {
+    const formulas = [...root.querySelectorAll('.katex-display,eq')];
+    const line = root.querySelector('.code-gutter > span');
+    return {
+      fits: root.scrollWidth <= root.clientWidth + 1,
+      formulas: formulas.map(el => el.scrollWidth <= el.clientWidth + 1),
+      wrapped: formulas[0].offsetHeight > 45,
+      cell: [...root.querySelectorAll('th,td')].every(el => el.scrollWidth <= el.clientWidth + 1),
+      numbers: line.offsetHeight > line.nextElementSibling.offsetHeight * 2
+    };
+  });
+  assert.deepEqual(result, { fits: true, formulas: [true, true, true], wrapped: true, cell: true, numbers: true });
+  await page.emulateMedia({ media: 'screen' });
+  await page.setViewportSize(viewport);
+  await send({ type: 'exportEnd' });
+  assert.equal(await snapshot(), text);
+  await send({ type: 'preferences', markdown: { codeNumbers: false, mathNumbers: 'none' } });
+}
+
 export async function checkThemes(page, send, snapshot) {
+  await checkPrintWidths(page, send, snapshot);
   const before = '# 主题与排版\n\n正文 $a+b$ [链接](https://example.org)\n\n> 引用\n\n'
     + '| A | B |\n|---|---|\n|1|2|\n\n~~~js\nconst label = "示例"; // 注释\nlet count = 2;\n~~~';
   await send({ type: 'load', text: before });

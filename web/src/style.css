@@ -175,6 +175,12 @@ html.paged-preview { scrollbar-width: none; }
   transition: padding-left var(--sidebar-duration, 0ms) ease-in-out, padding-right var(--sidebar-duration, 0ms) ease-in-out; }
 #print { display: none; color-scheme: light; background: white; }
 .preparing-print #print { display: block; position: absolute; left: -12000px; top: 0; width: 174mm; }
+/* Use the same content widths during font measurement and on the printed sheet.
+   Any overflowing descendant can cause Chromium to shrink the entire page. */
+#print table { min-width: 0; }
+#print :is(th, td) { padding-inline: min(.85em, calc(14% / var(--table-cols, 1))); }
+#print eq { max-width: 100%; }
+#print .katex-display > .katex { white-space: normal; }
 @page { margin: 18mm; }
 @media print {
   :root[data-night] { color-scheme: light; background: white; }
@@ -184,7 +190,6 @@ html.paged-preview { scrollbar-width: none; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .block { display: block; }
   .table-scroll { overflow: visible; }
-  .manuscript table { width: 100%; min-width: 0; }
   .manuscript :is(pre,pre code) { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
   .code-body { width: auto; }
   .manuscript .katex-display { overflow: visible; }

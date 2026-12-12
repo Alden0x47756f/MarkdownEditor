@@ -92,7 +92,7 @@ function styleMarkdown() {
   for (const [root, whitespace] of [[paper, p.editWhitespace], [print, p.printWhitespace]]) {
     root.dataset.whitespace = whitespace;
     root.classList.toggle('first-line-indent', p.firstLineIndent);
-    root.classList.toggle('wrap-code', p.codeWrap);
+    root.classList.toggle('wrap-code', root === print || p.codeWrap);
     root.classList.toggle('number-code', p.codeNumbers);
     root.style.setProperty('--code-tab', [2,4,8].includes(p.codeIndent) ? p.codeIndent : 4);
   }
@@ -116,7 +116,7 @@ function changed() {
 }
 
 const sectionMarkup = new WeakMap();
-function section(block, index, html = block.html()) {
+function section(block, index, html = block.html(), wrapCode = markdownOptions.codeWrap) {
   const el = document.createElement('section');
   el.className = block.blank ? 'block blank-lines' : 'block';
   if (block.type === 'hr') el.classList.add('rule-block');
@@ -124,7 +124,8 @@ function section(block, index, html = block.html()) {
   el.dataset.sourceLine = block.line;
   el.innerHTML = html;
   sectionMarkup.set(el, html);
-  if (markdownOptions.codeNumbers) for (const body of el.querySelectorAll('.code-body')) numberCode(body, body.querySelector('code').textContent);
+  if (markdownOptions.codeNumbers) for (const body of el.querySelectorAll('.code-body'))
+    numberCode(body, body.querySelector('code').textContent, wrapCode);
   return el;
 }
 
@@ -2716,11 +2717,26 @@ document.addEventListener('paste', e => {
   reader.readAsDataURL(file);
 });
 
+// KaTeX can break after operators, but a fraction or a matrix is indivisible.
+// Fit only an oversized group, leaving other equations and body type unchanged.
+function fitPrintMath() {
+  const sizes = [];
+  for (const formula of print.querySelectorAll('.katex-display,eq')) {
+    const width = formula.clientWidth;
+    if (!width || formula.scrollWidth <= width) continue;
+    for (const group of formula.querySelectorAll('.katex-html > .katex-base')) {
+      const natural = group.getBoundingClientRect().width;
+      if (natural > width) sizes.push([group, Math.max(1, width - 3) / natural]);
+    }
+  }
+  for (const [group, size] of sizes) group.style.fontSize = size + 'em';
+}
+
 let htmlSections;
 async function prepareExport(token, baseUrl, htmlDestination) {
   const outline = htmlDestination && (context.segmented ? (htmlSections ??= htmlOutline(context)) : htmlOutline(context));
   const printed = layout(doc.text, outline ? { ...context, htmlOutline: outline } : context);
-  print.replaceChildren(...printed.blocks.map((block, i) => section(block, i)));
+  print.replaceChildren(...printed.blocks.map((block, i) => section(block, i, block.html(), true)));
   if (htmlDestination) {
     document.body.classList.add('preparing-print');
     await enhanceMarkdown(print, true);
@@ -2752,6 +2768,7 @@ async function prepareExport(token, baseUrl, htmlDestination) {
   await Promise.race([Promise.all([document.fonts.ready, ...images.map(img => img.decode().catch(() => {}))]),
     new Promise(resolve => { timer = setTimeout(resolve, 12000); })]);
   clearTimeout(timer);
+  fitPrintMath();
   const missing = images.filter(img => !img.complete || !img.naturalWidth).map(img => img.dataset.originalSrc || img.alt || img.src);
   send('exportReady', { token, missing: [...new Set(missing)] });
 }

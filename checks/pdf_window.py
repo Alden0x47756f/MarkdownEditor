@@ -49,12 +49,15 @@ def export(executable, directory, port, segmented):
     profile.mkdir()
     theme = "opencode" if segmented else "claude"
     (profile / "settings.json").write_text(json.dumps({"Theme": theme, "NightMode": True, "LowMemory": segmented, "Markdown": {
-        "alerts": True, "diagrams": True, "highlight": True, "mathNumbers": "all"}}), encoding="utf-8")
+        "alerts": True, "diagrams": True, "highlight": True, "mathNumbers": "all",
+        "codeNumbers": True, "codeWrap": False}}), encoding="utf-8")
     path = directory / ("分段.md" if segmented else "排版.md")
     first = ("# TITLE-CHECK 导出首段\n\n[TOC]\n\nBODY-FIRST\n\n> QUOTE-CHECK\n\n[LINK-CHECK][首链地址]\n\n"
              "![本地图][本地插图]\n\n| TABLE-FIRST | 数量 |\n| --- | --- |\n| 甲 | 3 |\n\n")
     middle = ("## 导出中段\n\nBODY-MIDDLE\n\n[次章外链](https://example.org/second)\n\n"
               f"![网络图](http://127.0.0.1:{port}/remote.png)\n\n| TABLE-SECOND | 数量 |\n| --- | --- |\n| 乙 | 4 |\n\n")
+    middle += "$$\n" + "+".join(f"x_{{{i}}}" for i in range(40)) + "+\\text{MATH-END}\n$$\n\n"
+    middle += "~~~\n" + "W" * 240 + "\nCODE-UNIQUE\n~~~\n\n"
     # Put a pair of rules at the beginning of a later batch, with a whole
     # invisible batch between chapters. Only the real file header is metadata.
     padding = ("<!-- " + "x" * 65536 + " -->\n\n") * 2 if segmented else ""
@@ -74,7 +77,8 @@ def export(executable, directory, port, segmented):
         with pymupdf.open(target) as doc:
             text = "\n".join(p.get_text() for p in doc)
             assert all(item in text for item in ["导出首段", "TABLE-FIRST", "TABLE-SECOND", "尾章", "END-CHECK"])
-            assert "HIDDEN-HEADER" not in text and "BODY-MIDDLE" in text
+            assert "HIDDEN-HEADER" not in text and "BODY-MIDDLE" in text and "MATH-END" in text
+            assert text.count("CODE-UNIQUE") == 1, "line number measurement text leaked into the PDF"
             assert all(p.get_text().strip() for p in doc), "invisible segments must not produce empty pages"
             assert all(item in text for item in ["CHECK-ALERT", "Draft", "Sent"]), text
             assert all(mark not in text for mark in ["[!NOTE]", "==", "flowchart LR"]), text
