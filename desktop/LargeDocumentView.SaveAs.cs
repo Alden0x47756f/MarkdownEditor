@@ -47,19 +47,36 @@ internal sealed partial class LargeDocumentView
 
     internal ImageMove? PrepareImageMove(string from, string to)
     {
-        // Do not materialize unbounded documents in low-memory mode. Only
-        // prompt if an actual image destination would move with the document.
+        // Scan bytes in the engine before sending any large text over JSON.
+        bool Marked(object? archive = null) => engine.Call(archive == null
+            ? new { op = "imageMarkers" }
+            : new { op = "imageMarkers", archive, includeDefinitions = true }).GetProperty("found").GetBoolean();
+        var check = new ImageReferences.SegmentCheck(from, to);
+        foreach (var change in undo.Concat(redo))
+        {
+            if (change.ArchiveOffset < 0 || change.ArchivedBytes <= 0) continue;
+            var archive = new { offset = change.ArchiveOffset, length = change.ArchivedBytes };
+            if (!Marked(archive)) continue;
+            if (LargeDocumentOutput.Segments(engine, archive.length, inspectImages: true, archive: archive)
+                .Any(p => check.HasRelativeImage(p.Text)))
+                throw new ImageMoveUnavailable("跨页编辑的撤销记录中包含相对路径图片，无法安全改写已归档的内容。");
+        }
+        // References in deleted text may use definitions still in the document.
+        bool NeedSource() => size > 0 && (check.HasUnresolvedReferences || Marked());
         if (size > MainForm.LargeThreshold)
         {
-            var check = new ImageReferences.SegmentCheck(from, to);
             if (undo.Any(c => check.HasRelativeImage(c.Before)) || redo.Any(c => check.HasRelativeImage(c.After)) ||
-                LargeDocumentOutput.Segments(engine, size, inspectImages: true).Any(p => check.HasRelativeImage(p.Text)))
+                NeedSource() && LargeDocumentOutput.Segments(engine, size, inspectImages: true).Any(p => check.HasRelativeImage(p.Text)))
                 throw new ImageMoveUnavailable("文档超过 8 MiB，分段读取时无法安全重写正文或撤销记录中的图片引用。");
             return null;
         }
+        bool historyMarkers = undo.Any(c => MayHaveImage(c.Before)) || redo.Any(c => MayHaveImage(c.After));
+        if (!historyMarkers && !NeedSource()) return null;
         string source = string.Concat(RangeChunks(0, size));
         var edits = ImageEdits(source, from, to);
-        if (edits.Count == 0 && !undo.Any(c => MayHaveImage(c.Before)) && !redo.Any(c => MayHaveImage(c.After)))
+        if ((check.HasUnresolvedReferences || check.HasLocalDefinitions) && check.HasRelativeImage(source, referencesOnly: true))
+            throw new ImageMoveUnavailable("跨页编辑的撤销记录与正文存在相互引用的相对路径图片，无法安全改写已归档的内容。");
+        if (edits.Count == 0 && !historyMarkers)
             return null;
         var past = Project(undo, true);
         var future = Project(redo, false);

@@ -11,15 +11,16 @@ import (
 )
 
 type request struct {
-	Op, Path, Text string
-	Prefix, Suffix string
-	Offset, Limit  int64
-	Start, End     int64
-	Cursor         int64
-	RelaxedHeaders bool
-	NoMathBrackets bool
-	ExpectedTarget *targetVersion
-	Archive        *archiveSpan
+	Op, Path, Text     string
+	Prefix, Suffix     string
+	Offset, Limit      int64
+	Start, End         int64
+	Cursor             int64
+	RelaxedHeaders     bool
+	NoMathBrackets     bool
+	ExpectedTarget     *targetVersion
+	Archive            *archiveSpan
+	IncludeDefinitions bool
 }
 
 type reply map[string]any
@@ -51,7 +52,7 @@ func handle(active **document, req request) (reply, error) {
 			return nil, err
 		}
 		if req.Op == "imageMarkers" {
-			found, err := view.imageMarkers()
+			found, err := view.imageMarkers(req.IncludeDefinitions)
 			return reply{"found": found}, err
 		}
 		start, end, text, err := view.read(req.Offset, req.Limit)

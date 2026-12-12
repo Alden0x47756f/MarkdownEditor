@@ -127,16 +127,21 @@ func TestArchivedSelectionSurvivesSaveAndCanBeRestored(t *testing.T) {
 }
 
 func TestImageMarkersAcrossPiecesAndBuffers(t *testing.T) {
-	for _, marker := range []string{"![", "<iMG"} {
+	for _, marker := range []string{"![", "<iMG", "]:"} {
 		for split := 1; split < len(marker); split++ {
 			d, _ := fixture(t, strings.Repeat("x", imageScanBytes-split)+marker[:split])
-			if found, err := d.imageMarkers(); err != nil || found {
+			if found, err := d.imageMarkers(true); err != nil || found {
 				t.Fatalf("partial %q: %v %v", marker[:split], found, err)
 			}
 			if err := d.edit(d.size, d.size, marker[split:]); err != nil {
 				t.Fatal(err)
 			}
-			r, err := handle(&d, request{Op: "imageMarkers"})
+			if marker == "]:" {
+				if found, err := d.imageMarkers(false); err != nil || found {
+					t.Fatalf("unexpected definition match: %v %v", found, err)
+				}
+			}
+			r, err := handle(&d, request{Op: "imageMarkers", IncludeDefinitions: marker == "]:"})
 			if err != nil || r["found"] != true {
 				t.Fatalf("missed %q split at %d: %v %v", marker, split, r, err)
 			}
@@ -361,7 +366,7 @@ func TestGiBEditSaveDigest(t *testing.T) {
 		}
 	}
 	start = time.Now()
-	if found, err := d.imageMarkers(); err != nil || found {
+	if found, err := d.imageMarkers(false); err != nil || found {
 		t.Fatalf("1 GiB marker scan: %v %v", found, err)
 	}
 	t.Logf("engine 1 GiB image marker scan: %s", time.Since(start))

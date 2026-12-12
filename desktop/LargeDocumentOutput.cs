@@ -111,7 +111,7 @@ internal static class LargeDocumentOutput
     // Keep adjacent Markdown blocks together. A giant single block can exceed a
     // renderer's layout budget by itself; print that block in bounded literal sections.
     internal static IEnumerable<Part> Segments(EngineClient engine, long length, CancellationToken cancel = default,
-        bool inspectImages = false)
+        bool inspectImages = false, object? archive = null)
     {
         const int target = 64 * 1024, maximum = 192 * 1024;
         var batch = new StringBuilder();
@@ -131,7 +131,7 @@ internal static class LargeDocumentOutput
         while (offset < length)
         {
             cancel.ThrowIfCancellationRequested();
-            var read = engine.Call(new { op = "read", offset, limit = 64 * 1024 });
+            var read = engine.Call(new { op = "read", offset, limit = 64 * 1024, archive });
             var text = read.GetProperty("text").GetString()!;
             long next = read.GetProperty("end").GetInt64();
             if (next <= offset) throw new IOException("分段读取未返回新内容。");
@@ -147,7 +147,7 @@ internal static class LargeDocumentOutput
                 line.Clear();
                 if (!complete) longLine = true;
                 if (firstLine && complete && !longLine && fragment.TrimEnd() == "---")
-                    hasHeader = HasHeaderEnd(engine, text, length, offset, maximum);
+                    hasHeader = HasHeaderEnd(engine, text, length, offset, maximum, archive);
                 bool boundary = complete && !longLine && context.AfterLine(fragment.AsSpan().TrimEnd('\n'), firstLine && hasHeader);
                 if (complete) { firstLine = false; longLine = false; }
                 block.Append(fragment);
@@ -180,11 +180,11 @@ internal static class LargeDocumentOutput
         if (batch.Length > 0 && !string.IsNullOrWhiteSpace(batch.ToString())) yield return NextPart(batch.ToString());
     }
 
-    private static bool HasHeaderEnd(EngineClient engine, string first, long length, long end, int maximum)
+    private static bool HasHeaderEnd(EngineClient engine, string first, long length, long end, int maximum, object? archive)
     {
         // A lone opening rule must not disable every paragraph boundary in
         // a large file. Only look ahead as far as a single renderable block.
-        var prefix = end == length ? first : engine.Call(new { op = "read", offset = 0, limit = 3 * maximum })
+        var prefix = end == length ? first : engine.Call(new { op = "read", offset = 0, limit = 3 * maximum, archive })
             .GetProperty("text").GetString()!;
         using var lines = new StringReader(prefix);
         var count = lines.ReadLine()!.Length + 1;

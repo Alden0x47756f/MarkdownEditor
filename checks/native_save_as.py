@@ -55,6 +55,7 @@ def check_history(exe):
 def check_oversize(exe):
     large = ("正文" * 128 + "\r\n\r\n") * 11000
     for label, raw in [
+        ("plain", large),
         ("example", "\x60![例][x]\x60\n\n" + large + "普通文本\n\n[x]: a.png\n\n\x60![示例](a.png)\x60"),
         ("inline", large + "![图](a.png)"),
         ("reference", "![图][x]\r\n\r\n" + large + "[x]: a.png"),
@@ -71,7 +72,7 @@ def check_oversize(exe):
                 wait_for(lambda: read_control(edit).startswith("已删除"))
                 expected = raw.replace("![图](a.png)", "已删除")
             pid = save_as(form, handle, target)
-            if label != "example":
+            if label not in ("plain", "example"):
                 press(pid, "图片路径", "取消")
                 assert path.name in win32gui.GetWindowText(form) and not target.exists()
                 save_as(form, handle, target)
@@ -79,6 +80,42 @@ def check_oversize(exe):
             wait_for(lambda: target.name in win32gui.GetWindowText(form))
             assert target.read_bytes() == expected.encode() and path.read_bytes() == raw.encode()
     print("PASS oversized documents ask before retaining local paths and leave code examples alone.")
+
+
+def check_archived(exe):
+    body = ("正文" * 128 + "\r\n\r\n") * 400
+    for warn, keep, deleted in [
+        (True, "", "![图][x]\n\n" + body + "[x]: a.png"),
+        (True, "", body + "<IMG src='a.png'>"),
+        (True, "[x]: a.png\n\n", body + "![图][x]"),
+        (True, "![图][x]\n\n", body + "[x]: a.png"),
+        (True, "![here](b.png)\n\n[x]: a.png\n\n", body + "![图][x]"),
+        (False, "[x]: a.png\n\n", body + "~~~markdown\n![示例][x]\n~~~\n\n![图](https://example.invalid/a.png)"),
+        (False, "", body),
+    ]:
+        raw = keep + deleted
+        with native_document(exe, raw) as (path, form, edit, handle):
+            target = path.parent / "sub" / "copy.md"
+            target.parent.mkdir()
+            time.sleep(0.15)
+            if keep:
+                win32gui.SendMessage(edit, 0xb1, len(keep), len(keep))
+                handle.send_keystrokes("^+{END}")
+            else:
+                handle.send_keystrokes("^a")
+            handle.send_keystrokes("{DELETE}")
+            wait_for(lambda: read_control(edit).replace("\r\n", "\n") == keep and win32gui.GetWindowText(form).startswith("●"))
+            pid = save_as(form, handle, target)
+            if warn:
+                press(pid, "图片路径", "取消")
+                assert not target.exists()
+            else:
+                wait_for(lambda: target.name in win32gui.GetWindowText(form))
+                assert target.read_bytes() == keep.encode()
+            handle.send_keystrokes("^z")
+            wait_for(lambda: len(read_control(edit)) > len(keep) + 16)
+            assert path.read_bytes() == raw.encode()
+    print("PASS archived undo checks distinguish local images from code, remote images and plain text.")
 
 
 def check_failed_write(exe):
@@ -151,4 +188,5 @@ if __name__ == "__main__":
     check_images(binary, True)
     check_history(binary)
     check_oversize(binary)
+    check_archived(binary)
     check_failed_write(binary)

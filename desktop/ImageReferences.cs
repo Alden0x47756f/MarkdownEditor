@@ -32,10 +32,13 @@ internal static partial class ImageReferences
         readonly HashSet<string> local = new(StringComparer.OrdinalIgnoreCase);
         const int maxLabels = 4096;
 
-        public bool HasRelativeImage(string text)
+        public bool HasUnresolvedReferences => labels.Count != 0;
+        public bool HasLocalDefinitions => local.Count != 0;
+
+        public bool HasRelativeImage(string text, bool referencesOnly = false)
         {
             bool hasImage = text.Contains("![") || text.Contains("<img", StringComparison.OrdinalIgnoreCase);
-            if (hasImage && FindChanges(text, from, to).Any(edit =>
+            if (!referencesOnly && hasImage && FindChanges(text, from, to).Any(edit =>
                 !text.AsSpan(edit.Start, edit.End - edit.Start).SequenceEqual(edit.Insert))) return true;
             if (!hasImage && !text.Contains("]:")) return false;
             // Give unresolved image references a temporary definition. Only

@@ -217,7 +217,7 @@ const imageScanBytes = 256 << 10
 
 // This is a cheap prefilter, not a Markdown parser. Keep the longest possible
 // partial marker so a split "![" or "<img" is visible in the next chunk.
-func (d *document) imageMarkers() (bool, error) {
+func (d *document) imageMarkers(includeDefinitions bool) (bool, error) {
 	buf := make([]byte, min(d.size, imageScanBytes)+3)
 	carry := 0
 	for offset := int64(0); offset < d.size; {
@@ -226,7 +226,9 @@ func (d *document) imageMarkers() (bool, error) {
 		if err := d.readAt(block[carry:], offset); err != nil {
 			return false, err
 		}
-		if bytes.Contains(block, []byte("![")) {
+		// Deleted text can contain only the definition of an image reference
+		// whose label is still in the live document.
+		if bytes.Contains(block, []byte("![")) || includeDefinitions && bytes.Contains(block, []byte("]:")) {
 			return true, nil
 		}
 		for rest := block; len(rest) >= 4; {
