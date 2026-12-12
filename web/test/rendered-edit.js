@@ -188,6 +188,41 @@ export async function checkRenderedEditing(page, send, snapshot) {
     }, type);
     assert.equal(await snapshot(), type === 'cut' ? '**a**[f](dest)' : '**aZ**[f](dest)');
   }
+  const inputEvent = (inputType, text) => page.evaluate(([inputType, text]) => {
+    const dataTransfer = new DataTransfer();
+    if (text) dataTransfer.setData('text/plain', text);
+    document.activeElement.dispatchEvent(new InputEvent('beforeinput',
+      { inputType, dataTransfer, bubbles: true, cancelable: true }));
+  }, [inputType, text]);
+  await load('甲保留乙');
+  await clickText('p', 1);
+  await select('p', 1, 3);
+  for (const html of ['', '<img src="file:///example.png">']) {
+    await page.evaluate(html => {
+      const clipboardData = new DataTransfer();
+      if (html) clipboardData.setData('text/html', html);
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, html);
+    assert.equal(await snapshot(), '甲保留乙', 'an unsupported clipboard must not erase the selection');
+    assert.equal(await page.evaluate(() => getSelection().toString()), '保留');
+  }
+  await inputEvent('insertFromPaste');
+  assert.equal(await snapshot(), '甲保留乙');
+  await inputEvent('insertFromDrop', '插入');
+  assert.equal(await snapshot(), '甲插入乙');
+  await command('undo');
+  assert.equal(await snapshot(), '甲保留乙');
+  for (const symbol of ['😀', '👨‍👩‍👧‍👦', 'e\u0301']) {
+    for (const backward of [true, false]) {
+      await load('甲' + symbol + '乙');
+      await clickText('p', 1);
+      await select('p', backward ? 1 + symbol.length : 1);
+      await inputEvent(backward ? 'deleteContentBackward' : 'deleteContentForward');
+      assert.equal(await snapshot(), '甲乙', 'deletion with no target range removes one whole grapheme');
+      await command('undo');
+      assert.equal(await snapshot(), '甲' + symbol + '乙');
+    }
+  }
   await load('a `&amp;` z');
   await page.locator('#paper p').click({ position: { x: 2, y: 6 } });
   await select('code', 1, 4);

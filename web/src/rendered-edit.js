@@ -1,4 +1,4 @@
-import { inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
+import { graphemes, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
 import { expandEmptyMarks, markRanges } from './inline-edit.js';
 import { encodeCellText } from './table.js';
 import { normalize, rawIndex } from './model.js';
@@ -224,7 +224,7 @@ export class RenderedEdit {
     event.preventDefault();
     this.capture();
     let { selectionStart: start, selectionEnd: end } = this.field;
-    let text = event.data ?? '';
+    let text = event.data ?? event.dataTransfer?.getData('text/plain') ?? '';
     if (event.inputType.startsWith('delete')) {
       if (start === end) {
         // Blink supplies grapheme/word boundaries, including complex emoji.
@@ -239,13 +239,15 @@ export class RenderedEdit {
         }
         if (start === end) {
           const backwards = event.inputType.endsWith('Backward');
-          if (backwards) start = Math.max(0, start - 1);
-          else end = Math.min(this.field.value.length, end + 1);
+            const glyph = graphemes.segment(this.field.value).containing(backwards ? start - 1 : end);
+            if (!glyph) return;
+            start = glyph.index;
+            end = start + glyph.segment.length;
         }
       }
       text = '';
     } else if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') text = '\n';
-    else if (!['insertText', 'insertReplacementText', 'insertFromPaste', 'insertFromDrop'].includes(event.inputType)) return;
+    else if (!text || !['insertText', 'insertReplacementText', 'insertFromPaste', 'insertFromDrop'].includes(event.inputType)) return;
     this.onEdit(start, end, text, false);
   }
 

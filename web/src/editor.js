@@ -2002,9 +2002,15 @@ function command(id) {
       try { document.execCommand(id === 'cut' ? 'cut' : 'copy'); }
       finally { copyingMarkdown = false; }
       break;
-    case 'paste':
-      navigator.clipboard.readText().then(typeSelection).catch(() => send('status', { message: '请按 Ctrl+V 从剪贴板粘贴。' }));
+    case 'paste': {
+      const target = area(), before = model;
+      const start = selectedPosition(), end = selectedPosition(true);
+      navigator.clipboard.readText().then(text => {
+        if (text && !readOnly && target === area() && before === model &&
+            start === selectedPosition() && end === selectedPosition(true)) typeSelection(text);
+      }).catch(() => send('status', { message: '请按 Ctrl+V 从剪贴板粘贴。' }));
       break;
+    }
     case 'image': send('requestCommand', { id: 'image' }); break;
     case 'table': send('requestCommand', { id: 'table' }); break;
     case 'indent': case 'outdent': indentSelection(id === 'outdent'); break;
@@ -2730,16 +2736,15 @@ document.addEventListener('paste', e => {
   const items = [...(e.clipboardData?.items || [])];
   const item = items.find(i => i.kind === 'file' && /^image\//.test(i.type));
   if (!item) {
-    if ((!area() || active?.rich) && e.clipboardData) {
-      e.preventDefault();
-      const text = e.clipboardData.getData('text/plain');
-      typeSelection(text);
-    }
+    // Empty or non-text clipboard formats are not deletion commands.
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text) { e.preventDefault(); return; }
+    if (!area() || active?.rich) { e.preventDefault(); typeSelection(text); }
     return;
   }
+  e.preventDefault();
   const file = item.getAsFile();
   if (!file) return;
-  e.preventDefault();
   const reader = new FileReader();
   reader.onload = () => send('pasteImage', { name: file.name || 'image.png', data: reader.result.split(',')[1] });
   reader.readAsDataURL(file);
