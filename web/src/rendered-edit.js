@@ -224,9 +224,9 @@ export class RenderedEdit {
     return true;
   }
 
-  snapshot() {
+  snapshot(draft = this.composition?.text) {
     if (!this.composition) return this.raw;
-    const { start, end, text } = this.composition;
-    return this.raw.slice(0, rawIndex(this.raw, start)) + text + this.raw.slice(rawIndex(this.raw, end));
+    const { start, end } = this.composition;
+    return this.raw.slice(0, rawIndex(this.raw, start)) + draft + this.raw.slice(rawIndex(this.raw, end));
   }
 }

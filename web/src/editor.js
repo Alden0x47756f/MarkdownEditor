@@ -16,7 +16,7 @@ import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
 import { plainHtml } from './html-export.js';
 import themes from './themes.json';
-import { cellRegion, cellSource, hitTable, nextCellRun, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { cellRegion, cellSource, encodeCellText, hitTable, nextCellRun, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
 import { TableGrid } from './table-grid.js';
 import { TableTools } from './table-tools.js';
 import './style.css';
@@ -296,7 +296,7 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
     const raw = rich.raw;
     const a = rawIndex(raw, first), b = rawIndex(raw, last);
     const eol = raw.slice(a, b).match(/\r\n|\r|\n/)?.[0] || raw.slice(b).match(/\r\n|\r|\n/)?.[0] || doc.eol;
-    const insert = normalize(text).replace(/\n/g, eol);
+    const insert = active.markCell ? encodeCellText(text) : normalize(text).replace(/\n/g, eol);
     const edit = rich.replacement(a, b, insert);
     replaceRendered(edit.first, edit.last, edit.insert, edit.caret, edit.caret, composition);
   }, el === paper);
@@ -850,6 +850,19 @@ function tableSelectionPlan() {
   };
   const left = edge(edges.start, false), right = edge(edges.end, true);
   return !left || !right || left.position >= right.position ? { blocked: true } : { left, right };
+}
+
+// Block and formatting commands also bypass beforeinput. Never wrap the
+// grid separators or alignment row inside paired delimiters.
+function selectionSpansTable() {
+  const selection = getSelection();
+  if (sourceMode || !selection.rangeCount || selection.isCollapsed) return false;
+  const range = selection.getRangeAt(0);
+  const root = range.commonAncestorContainer;
+  if (!paper.contains(root)) return false;
+  const el = root.nodeType === Node.ELEMENT_NODE ? root : root.parentElement;
+  if (el.closest('td,th')) return false;
+  return !!el.closest('table') || [...el.querySelectorAll('table')].some(table => range.intersectsNode(table));
 }
 
 function replaceTableSelection(plan, text) {
@@ -1557,10 +1570,12 @@ function leaveAfterBlock(pos) {
 }
 
 function insertBlock(id, dimensions) {
+  if (selectionSpansTable()) return;
   const reading = !sourceMode;
   const input = ensureInput();
   if (id === 'codeBlock' && active?.fence) return;
-  const selected = input.value.slice(input.selectionStart, input.selectionEnd);
+  const cell = active?.region?.cell ?? active?.markCell;
+  const selected = cell ? '' : input.value.slice(input.selectionStart, input.selectionEnd);
   let body, caret, selectionLength = 0;
   if (id === 'codeBlock' || id === 'mathBlock') {
     const marker = id === 'mathBlock' ? '$$' : '\x60'.repeat(fenceWidth(selected));
@@ -1575,10 +1590,12 @@ function insertBlock(id, dimensions) {
     caret = id === 'table' ? 2 : body.length;
   }
   let start = selectedPosition(), end = selectedPosition(true);
-  if (id === 'table' && active?.region?.cell) {
-    const table = active.region.cell.closest('table');
-    const line = Number(table.rows[table.rows.length - 1].dataset.tableLine);
-    start = end = (model.offsets[line + 1] ?? model.text.length) + active.end - active.originalEnd;
+  if (cell) {
+    // Markdown tables have no block-level children. Leave the entire
+    // current row untouched even when text is selected inside the cell.
+    const bounds = tableBounds(cell.closest('table'));
+    if (!bounds) return;
+    start = end = bounds.end;
   } else if (id === 'table' && active?.fence) start = end = active.fence.end;
   const before = doc.text.slice(0, start);
   const after = doc.text.slice(end);
@@ -1601,7 +1618,7 @@ function insertBlock(id, dimensions) {
 }
 
 function insertImage(url) {
-  if (readOnly) return;
+  if (readOnly || selectionSpansTable()) return;
   const input = ensureInput();
   const alt = input.value.slice(input.selectionStart, input.selectionEnd).replace(/\n/g, ' ').replace(/[\\[\]]/g, '\\$&');
   const image = '![' + alt + '](' + url + ')';
@@ -1667,7 +1684,12 @@ function command(id) {
     return;
   }
   if (readOnly && id !== 'copy' && id !== 'copyMarkdown') return;
-  if (Object.hasOwn(inlineDelimiters, id)) { formatInline(id); return; }
+  if (Object.hasOwn(inlineDelimiters, id)) {
+    if (!selectionSpansTable()) formatInline(id);
+    return;
+  }
+  if (/^(?:h[1-6]|headingUp|headingDown|paragraph|quote|bulletList|orderedList|taskList|indent|outdent)$/.test(id)
+      && (selectionSpansTable() || active?.region?.cell || active?.markCell)) return;
   switch (id) {
     case 'deleteSelection': {
       if (eraseDocumentSelection()) break;
@@ -2163,7 +2185,8 @@ document.addEventListener('keydown', e => {
     const target = table.rows[Math.floor(index / width)]?.cells[index % width];
     if (target && !e.ctrlKey && !e.metaKey) {
       focusTableCell(target);
-    } else leaveTable(table);
+    } else if (index < 0) moveOutsideTable(cell, false, false);
+    else leaveTable(table);
     return;
   }
   const bind = shortcuts[shortcutKey(e).toLowerCase()];
@@ -2461,7 +2484,8 @@ bridge?.addEventListener('message', ({ data }) => {
         const { rich, start, end, pendingGap } = active;
         const draft = rich.composition.text;
         const suffix = ruleSeparatorAfter(rawIndex(rich.raw, rich.composition.end), draft);
-        text = text.slice(0, start) + (draft && pendingGap || '') + rich.snapshot() + suffix + text.slice(end);
+        text = text.slice(0, start) + (draft && pendingGap || '') +
+          rich.snapshot(active.markCell ? encodeCellText(draft) : draft) + suffix + text.slice(end);
       }
       send('snapshot', { token: data.token, text });
       break;

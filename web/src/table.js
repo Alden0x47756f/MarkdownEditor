@@ -112,6 +112,14 @@ export function tableSelection(range) {
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
+function escapeCellCharacter(c) {
+  return c === '|' ? '\\|' : c === '\n' ? '<br>' : c === '\\' ? '&#92;' : c;
+}
+
+export function encodeCellText(text) {
+  return text.replace(/\r\n?/g, '\n').replace(/[|\n\\]/g, escapeCellCharacter);
+}
+
 // Cell editors occupy a single rendered text run. Cross a style boundary by
 // one visible character, even when its Markdown spelling is several code units.
 export function nextCellRun(field, cell, region, forward) {
@@ -170,8 +178,7 @@ export function cellRegion(model, cell, pos) {
       const encoded = [], added = [];
       let size = a;
       for (let i = 0; i < delta.insert.length; i++) {
-        const c = delta.insert[i];
-        const escaped = c === '|' ? '\\|' : c === '\n' ? '<br>' : c === '\\' ? '&#92;' : c;
+        const escaped = escapeCellCharacter(delta.insert[i]);
         encoded.push(escaped); size += escaped.length; added.push(size);
       }
       raw = raw.slice(0, a) + encoded.join('') + raw.slice(b);

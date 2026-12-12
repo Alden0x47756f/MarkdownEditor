@@ -65,8 +65,68 @@ export async function checkTables(page, send, snapshot) {
   assert.equal(await page.locator('#paper textarea').count(), 0);
   assert.equal(await snapshot(), html);
   await checkTableArrows(page, send, snapshot);
+  await checkCellBoundaries(page, send, snapshot);
   await checkTableTools(page, send, snapshot);
   console.log('Passed sized tables, rich cell editing and navigation, escaped pipes, padded rows, mixed EOL, undo/redo, source and reopen.');
+}
+
+export async function checkCellBoundaries(page, send, snapshot) {
+  const table = '| A | B |\r\n| --- | --- |\r\n| **甲** | 乙 |';
+  const original = '前文\r\n\r\n' + table + '\r\n\r\n后文';
+  const load = () => send({ type: 'load', text: original });
+  const command = id => send({ type: 'command', id });
+  const marked = page.locator('#paper td strong');
+  const plain = page.locator('#paper td').last();
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const [text, escaped] of [['|', '\\|'], ['\n', '<br>'], ['A|B\r\nC\\D', 'A\\|B<br>C&#92;D']]) {
+    await load();
+    await marked.click();
+    await page.locator('#paper .inline-mark-source').evaluate(el => getSelection().collapse(el.firstChild, 3));
+    if (text === '\n') await page.keyboard.press('Shift+Enter');
+    else if (text === '|') await page.keyboard.insertText(text);
+    else await page.evaluate(value => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/plain', value);
+      document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, text);
+    const edited = original.replace('甲', '甲' + escaped);
+    assert.equal(await snapshot(), edited);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#paper td').count(), 2);
+    assert.equal(await plain.innerText(), '乙');
+    assert.equal(await marked.innerText(), '甲' + text.replace('\r\n', '\n'));
+    await command('undo');
+    assert.equal(await snapshot(), original);
+    await command('redo');
+    assert.equal(await snapshot(), edited);
+  }
+  for (const target of [marked, plain]) {
+    for (const [id, block] of [['codeBlock', '\x60\x60\x60\r\n\r\n\x60\x60\x60'],
+      ['mathBlock', '$$\r\n\r\n$$'], ['hr', '---'], ['toc', '[TOC]'], ['table', '|  |\r\n| --- |']]) {
+      await load();
+      await target.click();
+      if (id === 'table') await send({ type: 'insertTable', columns: 1, rows: 1 });
+      else await command(id);
+      assert.equal(await snapshot(), original.replace('后文', () => block + '\r\n\r\n后文'), id);
+      await command('undo');
+      assert.equal(await snapshot(), original);
+    }
+  }
+  await load();
+  await page.locator('#paper th').first().click();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.insertText('续');
+  assert.equal(await snapshot(), original.replace('前文', '前文续'));
+  for (const id of ['bold', 'italic', 'link', 'h1', 'bulletList', 'quote', 'codeBlock', 'indent']) {
+    await load();
+    await page.locator('#paper table').evaluate(el => {
+      getSelection().setBaseAndExtent(el.rows[0].cells[0].firstChild, 0, el.rows[1].cells[1].firstChild, 1);
+    });
+    await command(id);
+    assert.equal(await snapshot(), original, 'no cross-cell syntax from ' + id);
+  }
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
+  console.log('Passed escaped marked cells, block insertion beside tables and cross-cell format guards.');
 }
 
 async function checkTableArrows(page, send, snapshot) {
