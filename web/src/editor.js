@@ -330,6 +330,25 @@ document.addEventListener('compositionend', e => {
   }
 });
 
+// Native menu actions can arrive while Chromium still owns an IME range.
+// Let it finish the candidate against the old DOM before taking offsets,
+// changing the selection, or detaching the editable host. Plain snapshots
+// must remain observational so that a candidate can still be cancelled.
+function finishComposition() {
+  const field = active?.rich?.composition ? active.rich.root : composingField?.input;
+  if (!field) return;
+  field.blur();
+  (active?.rich?.root ?? area())?.focus({ preventScroll: true });
+}
+
+// Ctrl+Z can arrive as historyUndo while the keydown still belongs to the
+// IME. A browser-only undo would leave the draft in the next file snapshot.
+document.addEventListener('beforeinput', e => {
+  if (e.inputType !== 'historyUndo' || !e.cancelable || !(active?.rich?.composition || composingField)) return;
+  e.preventDefault();
+  command('undo');
+}, true);
+
 function setCaret(input, raw, rawPos, selectEnd = rawPos) {
   input.focus({ preventScroll: true });
   input.setSelectionRange(normalize(raw.slice(0, rawPos)).length, normalize(raw.slice(0, selectEnd)).length);
@@ -1189,9 +1208,11 @@ window.addEventListener('keyup', syncLinkCursor, true);
 paper.addEventListener('pointerover', syncLinkCursor);
 window.addEventListener('blur', () => paper.classList.remove('ctrl-links'));
 
-let linkPress, handedOffSelection, localDrag;
+let linkPress, handedOffSelection, localDrag, compositionPress;
 paper.addEventListener('mousedown', e => {
   handedOffSelection = false;
+  compositionPress = e.button === 0 && active?.rich?.composition && !e.ctrlKey && !e.shiftKey
+    ? { target: e.target, x: e.clientX, y: e.clientY } : null;
   const link = e.button === 0 && e.target.closest('a[href]');
   linkPress = link ? { x: e.clientX, y: e.clientY } : null;
   if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
@@ -1498,7 +1519,17 @@ function focusDocumentTail(e) {
   return true;
 }
 
-paper.addEventListener('click', e => {
+// Committing a candidate on blur can replace the entire list/table between
+// mousedown and mouseup. Chromium then drops click along with the old cell.
+// Use the live target under the pointer for this one undelivered click.
+paper.addEventListener('mouseup', e => {
+  const press = compositionPress;
+  compositionPress = null;
+  if (press && !press.target.isConnected && e.button === 0 &&
+      Math.hypot(press.x - e.clientX, press.y - e.clientY) <= 4) paperClick(e);
+});
+paper.addEventListener('click', paperClick);
+function paperClick(e) {
   if (handedOffSelection && e.detail) {
     e.preventDefault();
     return;
@@ -1616,7 +1647,7 @@ paper.addEventListener('click', e => {
     lastPosition = selectedPosition();
     redraw();
   } else editAt(doc.text.length);
-});
+}
 document.querySelector('#page').addEventListener('click', e => {
   if (e.target.id !== 'page' || focusDocumentTail(e)) return;
   const right = paper.getBoundingClientRect().right;
@@ -2305,6 +2336,10 @@ function leaveCode() {
 let copyingMarkdown = false;
 
 function command(id) {
+  const undoingDraft = id === 'undo' && (active?.rich?.composition || composingField);
+  const previousEdit = doc.undoStack.at(-1);
+  finishComposition();
+  if (undoingDraft && doc.undoStack.at(-1) === previousEdit) return;
   if (id === 'tableDeleteRow') {
     const cell = tableTools.focusedCell(active?.region?.cell ?? active?.markCell);
     if (cell) tableAction('deleteRow', cell);
@@ -3231,6 +3266,8 @@ function settings(data) {
 }
 settings({ shortcuts });
 bridge?.addEventListener('message', ({ data }) => {
+  if (['goto', 'preferences', 'insert', 'insertImage', 'insertTable', 'tableDimensions', 'moveSnapshot'].includes(data.type))
+    finishComposition();
   switch (data.type) {
     case 'exportContext': htmlSections = null; context = { ...exportContext(data), segmented: data.segmented === true, equationOffset: 0 }; break;
     case 'saved': {

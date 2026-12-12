@@ -12,6 +12,10 @@ export async function checkComposition(page, send, snapshot) {
   const compose = text => session.send('Input.imeSetComposition', {
     text, selectionStart: text.length, selectionEnd: text.length
   });
+  const selectMiddleCharacter = () => page.locator('#paper .inline-mark-source').evaluate(el => {
+    const text = el.firstChild, at = text.data.indexOf('中');
+    getSelection().setBaseAndExtent(text, at, text, at + 1);
+  });
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
   try {
     for (const [raw, selector] of fixtures) {
@@ -38,6 +42,65 @@ export async function checkComposition(page, send, snapshot) {
           assert.equal(await snapshot(), raw.replace('abc', 'a拼c'), 'redo ' + selector);
         }
       }
+    }
+    // The rendered host is detached on a mode switch. Preserve its pending
+    // candidate, including the separator needed after a list or a table.
+    for (const block of ['- 甲', '| 标题 |\r\n| --- |\r\n| 甲 |']) {
+      const marked = block.replace('甲', '**前中后**');
+      for (const [raw, selector, expected] of [
+        [block + '\r\n', '.blank-lines', block + '\r\n\r\npin'],
+        [marked, 'strong', marked.replace('中', 'pin')],
+      ]) {
+        await send({ type: 'load', text: raw });
+        await page.locator('#paper ' + selector).click();
+        if (selector === 'strong') await selectMiddleCharacter();
+        await compose('p');
+        await compose('pin');
+        assert.equal(await snapshot(), expected, 'pending candidate ' + raw);
+        await command('source');
+        assert.equal(await page.locator('#source').inputValue(), expected.replaceAll('\r\n', '\n'), raw);
+        await command('source');
+        assert.equal(await snapshot(), expected, 'return to rendered mode ' + raw);
+        await command('undo');
+        assert.equal(await snapshot(), raw, 'undo composition after mode switch ' + raw);
+        await command('redo');
+        assert.equal(await snapshot(), expected, 'redo composition after mode switch ' + raw);
+      }
+    }
+    // Blur commits the candidate between mousedown and click. Re-rendering
+    // that same table or list must not swallow the target of the click.
+    for (const raw of [
+      '- **前中后**\r\n- 留',
+      '| 名 | 备注 |\r\n| --- | --- |\n| **前中后** | 留 |',
+    ]) {
+      await send({ type: 'load', text: raw });
+      await page.locator('#paper strong').click();
+      await selectMiddleCharacter();
+      await compose('p');
+      await compose('pin');
+      await page.getByText('留', { exact: true }).click();
+      const committed = raw.replace('中', 'pin');
+      assert.equal(await snapshot(), committed);
+      await page.keyboard.press('End');
+      await page.keyboard.insertText('定');
+      assert.equal(await snapshot(), committed.replace('留', '留定'), 'input follows the click ' + raw);
+      await command('undo');
+      assert.equal(await snapshot(), committed);
+      await command('undo');
+      assert.equal(await snapshot(), raw);
+    }
+    for (const [raw, selector] of fixtures) {
+      const source = selector === '#source';
+      await send({ type: 'load', text: raw, source });
+      if (source) await page.locator('#source').focus();
+      else await page.locator('#paper ' + selector).first().click();
+      for (const key of ['Control+Home', 'ArrowRight', 'Shift+ArrowRight']) await page.keyboard.press(key);
+      await page.keyboard.insertText('真');
+      await compose('pin');
+      await page.keyboard.press('Control+z');
+      assert.equal(await snapshot(), raw.replace('abc', 'a真c'), 'undo only the current candidate ' + selector);
+      await command('undo');
+      assert.equal(await snapshot(), raw, 'undo the preceding edit ' + selector);
     }
   } finally { await session.detach(); }
   console.log('Passed IME drafts, cancelled selections and single-step undo across seven editing surfaces.');
