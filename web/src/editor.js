@@ -221,6 +221,7 @@ function syncInput(event, retainLineEndings = false) {
   const raw = doc.text.slice(range.start, range.end);
   if (active?.rich) {
     const delta = textareaEdit(raw, input.value, doc.eol);
+    if (delta.start === delta.end && !delta.insert) return;
     const next = raw.slice(0, delta.start) + delta.insert + raw.slice(delta.end);
     replaceRendered(delta.start, delta.end, delta.insert, rawIndex(next, input.selectionStart), rawIndex(next, input.selectionEnd));
     return;
@@ -415,8 +416,11 @@ function replaceRendered(first, last, insert, caret, selectionEnd = caret, force
   const gap = insert ? pendingGap : '';
   const suffix = ruleSeparatorAfter(last, insert);
   const committed = doc.replace(start + first, start + last, gap + insert + suffix);
-  if (!committed && !forceRender) return;
   lastPosition = start + gap.length + caret;
+  if (!committed && !forceRender) {
+    rich.positions(caret, selectionEnd);
+    return;
+  }
   const nextEnd = end + gap.length + insert.length - (last - first);
   if (!forceRender && !active.ruleEdge && !gap && !model.blocks[active.index]?.blank
       && rich.patchText(first, last, insert, doc.text.slice(start, nextEnd))) {
@@ -1058,8 +1062,9 @@ window.addEventListener('keyup', syncLinkCursor, true);
 paper.addEventListener('pointerover', syncLinkCursor);
 window.addEventListener('blur', () => paper.classList.remove('ctrl-links'));
 
-let linkPress;
+let linkPress, handedOffSelection;
 paper.addEventListener('mousedown', e => {
+  handedOffSelection = false;
   linkPress = e.button === 0 && e.target.closest('a[href]') ? { x: e.clientX, y: e.clientY } : null;
   if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
 });
@@ -1079,6 +1084,10 @@ document.addEventListener('mouseup', e => {
   if (!left || !right || right.position <= left.position) return;
   const backwards = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
   editAt(left.position, right.position);
+  // In Chromium, selecting inside a new textarea collapses the document
+  // range. The click following this mouseup must not place a second caret.
+  handedOffSelection = true;
+  if (backwards && active && !active.rich) active.input.selectionDirection = 'backward';
   if (active?.rich && left.root !== right.root) {
     // A list prefix belongs to its item, not to the first inline mark.
     // Keep the original per-item maps for both ends, even for IME commits.
@@ -1245,6 +1254,10 @@ function restoreForClick() {
 }
 
 paper.addEventListener('click', e => {
+  if (handedOffSelection && e.detail) {
+    e.preventDefault();
+    return;
+  }
   const target = e.target;
   const nestedRule = target.closest('hr[data-rule-line]');
   if (nestedRule && !readOnly && getSelection().isCollapsed) {

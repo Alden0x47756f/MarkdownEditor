@@ -21,7 +21,8 @@ export async function checkSelectionDeletion(page, send, snapshot) {
     await page.mouse.down();
     await page.mouse.move(...end, { steps: 10 });
     await page.mouse.up();
-    assert.ok(await page.evaluate(() => !getSelection().isCollapsed));
+    assert.ok(await page.evaluate(() => !getSelection().isCollapsed ||
+      document.activeElement.selectionStart < document.activeElement.selectionEnd));
   }
 
   // Start on a wrapped line in one item and end inside inline code in another.
@@ -69,9 +70,32 @@ export async function checkSelectionDeletion(page, send, snapshot) {
   await page.keyboard.press('Backspace');
   assert.equal(await snapshot(), '前文  后文');
   console.log('Passed forward/reverse list selections, cross-block cut and deletion, formatting boundaries, caret and undo.');
+  await checkLocalDrag(page, send, snapshot, point, drag);
   await checkSelectionReplacement(page, send, snapshot, point, drag);
   await checkTableSelectionDeletion(page, send, snapshot, point, drag);
   await page.setViewportSize({width: 1100, height: 800});
+}
+
+async function checkLocalDrag(page, send, snapshot, point, drag) {
+  for (const text of ['abcdef', '## abcdef', '- abcdef', '| 列 |\n| --- |\n| abcdef |', '~~~js\nabcdef\n~~~']) {
+    for (const backwards of [false, true]) {
+      await send({ type: 'load', text });
+      const a = await point('abcdef', 1), b = await point('abcdef', 4);
+      await drag(backwards ? b : a, backwards ? a : b);
+      assert.equal(await page.evaluate(() => getSelection().toString()), 'bcd');
+      if (backwards) {
+        await page.keyboard.press('Backspace');
+        assert.equal(await snapshot(), text.replace('bcd', ''));
+      } else {
+        // Replacing a selection with identical text still moves the caret.
+        await page.keyboard.insertText('bcd');
+        await page.keyboard.insertText('续');
+        assert.equal(await snapshot(), text.replace('bcd', 'bcd续'));
+      }
+      await send({ type: 'command', id: 'undo' });
+      assert.equal(await snapshot(), text);
+    }
+  }
 }
 
 async function checkSelectionReplacement(page, send, snapshot, point, drag) {
