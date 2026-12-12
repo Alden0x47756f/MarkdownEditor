@@ -834,12 +834,15 @@ function documentPositions() {
   return [pos, end];
 }
 
-function relocateDocument(changes) {
+function relocateDocument(changes, history = []) {
   // Saving to a new directory is still the same document. Keep the editor,
   // scroll position and undo history when local image URLs are adjusted.
-  if (!changes.length && !paper.querySelector('img')) return;
+  if (!changes.length && !paper.querySelector('img')) {
+    if (history.length) doc.relocate([], [], history);
+    return;
+  }
   const editing = !!area();
-  const [start, end] = doc.relocate(changes, documentPositions());
+  const [start, end] = doc.relocate(changes, documentPositions(), history);
   const top = sourceMode ? source.scrollTop : scrollY;
   redraw();
   lastPosition = start;
@@ -2916,17 +2919,22 @@ settings({ shortcuts });
 bridge?.addEventListener('message', ({ data }) => {
   switch (data.type) {
     case 'exportContext': htmlSections = null; context = { ...exportContext(data), segmented: data.segmented === true, equationOffset: 0 }; break;
-    case 'saved':
+    case 'saved': {
       if (saveCandidate === null) break;
-      savedText = saveCandidate;
+      const snapshot = saveCandidate;
+      savedText = snapshot.text;
       saveCandidate = null;
       if (data.changes) {
         const unchanged = doc.text === savedText;
-        relocateDocument(data.changes);
+        // Depths in the reply are relative to the two stacks at snapshot time.
+        const sameHistory = unchanged && doc.beforeComposition === null &&
+          doc.undoStack.at(-1) === snapshot.undo && doc.redoStack.at(-1) === snapshot.redo;
+        relocateDocument(data.changes, sameHistory ? data.history : []);
         if (unchanged) savedText = doc.text;
       }
       send('change', { modified: doc.text !== savedText });
       break;
+    }
     case 'load':
       viewport?.dispose();
       viewport = null;
@@ -2952,6 +2960,7 @@ bridge?.addEventListener('message', ({ data }) => {
       send('mode', { source: sourceMode });
       break;
     case 'pageScroll': viewport?.scroll(data.direction, data.page === true); break;
+    case 'moveSnapshot':
     case 'saveSnapshot':
     case 'snapshot': {
       syncInput();
@@ -2963,8 +2972,12 @@ bridge?.addEventListener('message', ({ data }) => {
         text = text.slice(0, start) + (draft && pendingGap || '') +
           rich.snapshot(draft) + suffix + text.slice(end);
       }
-      if (data.type === 'saveSnapshot') saveCandidate = text;
-      send('snapshot', { token: data.token, text });
+      if (data.type !== 'snapshot') {
+        saveCandidate = { text, undo: doc.undoStack.at(-1), redo: doc.redoStack.at(-1) };
+      }
+      const history = data.type === 'moveSnapshot' && text === doc.text && doc.beforeComposition === null
+        ? doc.relocationHistory() : undefined;
+      send('snapshot', { token: data.token, text, history });
       break;
     }
     case 'settings': settings(data); break;

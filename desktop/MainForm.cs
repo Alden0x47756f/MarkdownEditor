@@ -231,13 +231,16 @@ internal sealed partial class MainForm : Form
         };
         documentHost.Controls.Add(large);LayoutSidebar();large.OpenDocument(size);large.Focus();
     }
-    async Task<string> Snapshot(bool saving = false)
+    async Task<string> Snapshot() => (await ReadSnapshot("snapshot")).Text;
+
+    async Task<(string Text,JsonElement History)> ReadSnapshot(string request)
     {
-        if(!browserReady)return "";
-        var msg=await browser!.RequestAsync(saving ? "saveSnapshot" : "snapshot","snapshot");
+        if(!browserReady)return ("",default);
+        var msg=await browser!.RequestAsync(request,"snapshot");
         string text=msg.GetProperty("text").GetString()??"";
         SetModified(text!=savedText);
-        return text;
+        msg.TryGetProperty("history",out var history);
+        return (text,history);
     }
     void SetModified(bool modified)
     {
@@ -276,12 +279,18 @@ internal sealed partial class MainForm : Form
         panes.Enabled=false;
         try {
             large?.Flush();
-            string textToSave=await Snapshot(saving:true);
+            string textToSave="";
             ImageReferences.PathChange[] imageChanges=[];
+            ImageReferences.HistoryChange[] historyChanges=[];
             if(large==null){
-                string destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
-                if(BaseDirectory.Length>0 && !string.Equals(BaseDirectory,destination,StringComparison.OrdinalIgnoreCase))
-                    textToSave=ImageReferences.ForSaveAs(textToSave,BaseDirectory,destination,out imageChanges);
+                string previous=BaseDirectory,destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
+                bool moving=previous.Length>0 && !string.Equals(previous,destination,StringComparison.OrdinalIgnoreCase);
+                var snapshot=await ReadSnapshot(moving ? "moveSnapshot" : "saveSnapshot");
+                textToSave=snapshot.Text;
+                if(moving) {
+                    historyChanges=await Task.Run(()=>ImageReferences.HistoryForSaveAs(snapshot.Text,previous,destination,snapshot.History));
+                    textToSave=ImageReferences.ForSaveAs(snapshot.Text,previous,destination,out imageChanges);
+                }
                 if(engineText!=textToSave) {
                     engine.Call(new{op="edit",start=0,end=Encoding.UTF8.GetByteCount(engineText),text=textToSave});
                     engineText=textToSave;
@@ -295,7 +304,8 @@ internal sealed partial class MainForm : Form
                 browser.BaseDirectory=BaseDirectory;
                 browser.DocumentUrl=DocumentUrl();
                 browser.Send(new {type="saved",changes=moved ? imageChanges.Select(edit=>
-                    new {start=edit.Start,end=edit.End,insert=edit.Insert}) : null});
+                    new {start=edit.Start,end=edit.End,insert=edit.Insert}) : null,
+                    history=historyChanges.Select(h=>new {undo=h.Undo,depth=h.Depth,start=h.Start,end=h.End,insert=h.Insert})});
             }
             Remember(target);UpdateState();RefreshSide();ShowInfo(result.GetProperty("size").GetInt64());
             return true;

@@ -146,8 +146,59 @@ def check(exe, folder, with_image):
     print("PASS Save As keeps the caret, undo, redo and original bytes, with image:", with_image)
 
 
+def check_moved_history(exe, folder):
+    source = folder / "original" / "source.md"
+    target = folder / "next" / "moved.md"
+    source.parent.mkdir(parents=True)
+    target.parent.mkdir()
+    (source.parent / "a.png").write_bytes(PNG)
+    (source.parent / "b.png").write_bytes(PNG)
+    original = "![x](a.png)\r\n\r\n`![code](a.png)`\n\n尾"
+    source.write_bytes(original.encode())
+    with editor(exe, source, folder / "profile") as (root, pid, port), webpage(port) as js:
+        def command(name):
+            js(f"chrome.webview.postMessage({{type:'requestCommand',id:'{name}'}})")
+
+        def text():
+            return js("document.querySelector('#source').value")
+
+        def replace(old, new):
+            raw = text()
+            at = raw.index(old)
+            js("(()=>{const a=document.querySelector('#source');a.focus();"
+               f"a.setSelectionRange({at},{at + len(old)})}})()")
+            js.cdp("Input.insertText", text=new)
+            wait_for(lambda: text() == raw.replace(old, new, 1))
+
+        wait_for(lambda: js("document.querySelector('#paper img')?.naturalWidth===1"))
+        command("source")
+        wait_for(lambda: js("!document.querySelector('#source').hidden"))
+        replace("![code](a.png)", "example")
+        replace("![x](a.png)", "deleted")
+        replace("尾", "尾 ![y](b.png)")
+        command("undo")
+        wait_for(lambda: text().endswith("尾"))
+        save_as(js, root, pid, target)
+        command("redo")
+        wait_for(lambda: text().endswith("尾 ![y](../original/b.png)"))
+        command("undo")
+        wait_for(lambda: text().endswith("尾"))
+        command("undo")
+        wait_for(lambda: text().startswith("![x](../original/a.png)"))
+        command("undo")
+        wait_for(lambda: "`![code](a.png)`" in text())
+        command("save")
+        wait_saved(target, original.replace("a.png", "../original/a.png", 1).encode())
+        command("source")
+        wait_for(lambda: js("document.querySelector('#paper img')?.dataset.originalSrc === '../original/a.png'"
+                            " && document.querySelector('#paper img').naturalWidth === 1"))
+        assert source.read_bytes() == original.encode()
+    print("PASS Save As keeps restored images reachable in both histories without editing code literals.")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="markdowneditor-save-as-", ignore_cleanup_errors=True) as tmp:
         check_references(Path(sys.argv[1]).resolve(), Path(tmp) / "references")
+        check_moved_history(Path(sys.argv[1]).resolve(), Path(tmp) / "history")
         for images in (False, True):
             check(Path(sys.argv[1]).resolve(), Path(tmp) / str(images), images)

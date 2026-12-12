@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Markdig;
 using Markdig.Helpers;
@@ -21,11 +22,10 @@ internal static partial class ImageReferences
     private static partial Regex HtmlAttributes();
 
     public readonly record struct PathChange(int Start,int End,string Insert);
+    public readonly record struct HistoryChange(bool Undo,int Depth,int Start,int End,string Insert);
 
-    public static string ForSaveAs(string text,string previousDirectory,string nextDirectory,out PathChange[] changes)
+    static PathChange[] FindChanges(string text,string previousDirectory,string nextDirectory)
     {
-        changes=[];
-        if(string.IsNullOrEmpty(previousDirectory) || string.Equals(previousDirectory,nextDirectory,StringComparison.OrdinalIgnoreCase))return text;
         var edits=new Dictionary<(int Start,int Length),string>();
         var definitions=new HashSet<LinkReferenceDefinition>();
         var doc=Markdown.Parse(text,Pipeline);
@@ -51,14 +51,61 @@ internal static partial class ImageReferences
                 }
             }
         }
-        if(edits.Count==0)return text;
-        changes=edits.OrderByDescending(x=>x.Key.Start)
+        return edits.OrderByDescending(x=>x.Key.Start)
             .Select(x=>new PathChange(x.Key.Start,x.Key.Start+x.Key.Length,x.Value)).ToArray();
+    }
+
+    public static string ForSaveAs(string text,string previousDirectory,string nextDirectory,out PathChange[] changes)
+    {
+        changes=[];
+        if(string.IsNullOrEmpty(previousDirectory) || string.Equals(previousDirectory,nextDirectory,StringComparison.OrdinalIgnoreCase))return text;
+        changes=FindChanges(text,previousDirectory,nextDirectory);
+        if(changes.Length==0)return text;
         var output=new StringBuilder(text);
         foreach(var edit in changes){
             output.Remove(edit.Start,edit.End-edit.Start);output.Insert(edit.Start,edit.Insert);
         }
         return output.ToString();
+    }
+
+    // A deleted image is absent from the saved document, but may be restored
+    // by undo or redo. Replay the bounded edit deltas in one buffer per branch.
+    // Parse non-overlapping restorations together, keeping their real Markdown
+    // context so that examples inside backticks or code fences stay literal.
+    public static HistoryChange[] HistoryForSaveAs(string source,string from,string to,JsonElement branches)
+    {
+        if(branches.ValueKind!=JsonValueKind.Array)return [];
+        var result=new List<HistoryChange>();
+        foreach(var branch in branches.EnumerateArray()) {
+            bool undo=branch.GetProperty("undo").GetBoolean();
+            var text=new StringBuilder(source);
+            var ranges=new List<(int Depth,int Start,int End)>();
+            void Collect() {
+                if(ranges.Count==0)return;
+                foreach(var edit in FindChanges(text.ToString(),from,to)) {
+                    var range=ranges.Find(r=>edit.Start>=r.Start && edit.End<=r.End);
+                    if(range.End>0)result.Add(new(undo,range.Depth,edit.Start-range.Start,edit.End-range.Start,edit.Insert));
+                }
+                ranges.Clear();
+            }
+            int depth=0;
+            foreach(var step in branch.GetProperty("steps").EnumerateArray()) {
+                int start=step.GetProperty("start").GetInt32(), drop=step.GetProperty("drop").GetInt32();
+                string insert=step.GetProperty("insert").GetString()!;
+                if(start<0 || drop<0 || start>text.Length-drop)break;
+                if(ranges.Any(r=>start<r.End && start+drop>r.Start))Collect();
+                int delta=insert.Length-drop;
+                for(int i=0;i<ranges.Count;i++) {
+                    var r=ranges[i];
+                    if(start+drop<=r.Start)ranges[i]=(r.Depth,r.Start+delta,r.End+delta);
+                }
+                text.Remove(start,drop).Insert(start,insert);
+                if(step.GetProperty("candidate").GetBoolean())ranges.Add((depth,start,start+insert.Length));
+                depth++;
+            }
+            Collect();
+        }
+        return result.OrderByDescending(r=>r.Depth).ThenByDescending(r=>r.Start).ToArray();
     }
 
     // Markdig numbers reference destinations in a paragraph with continuation

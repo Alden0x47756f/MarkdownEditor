@@ -42,6 +42,33 @@ test('editing part of an image destination before Save As never splices adjacent
   assert.equal(doc.text, '![a](../b.png) 结束');
 });
 
+test('Save As maps deleted images on both history branches and keeps older edits aligned', () => {
+  const doc = new DocumentText();
+  doc.load('![a](a.png)\r\n末尾');
+  doc.replace(doc.text.length, doc.text.length, '字');
+  assert.deepEqual(doc.relocationHistory(), []);
+  doc.replace(0, 11, '');
+  doc.replace(doc.text.length, doc.text.length, '![b](b.png)');
+  doc.history(false);
+  assert.deepEqual(doc.relocationHistory().map(branch => branch.steps.map(step => step.insert)),
+    [['![a](a.png)'], ['![b](b.png)']]);
+  doc.relocate([], [], [
+    { undo: true, depth: 0, start: 5, end: 10, insert: '../a.png' },
+    { undo: false, depth: 0, start: 5, end: 10, insert: '../b.png' },
+  ]);
+  doc.history(true);
+  assert.equal(doc.text, '\r\n末尾字![b](../b.png)');
+  doc.history(false);
+  doc.history(false);
+  assert.equal(doc.text, '![a](../a.png)\r\n末尾字');
+  doc.history(false);
+  assert.equal(doc.text, '![a](../a.png)\r\n末尾');
+  assert.equal(doc.historySize, 0);
+  doc.history(true);
+  doc.history(true);
+  assert.equal(doc.text, '\r\n末尾字');
+});
+
 test('a replacement never places history carets between UTF-16 halves or CR and LF', () => {
   assert.deepEqual(replacement('a😀b', 'a😁b'), {start: 1, end: 3, insert: '😁'});
   assert.deepEqual(replacement('a\r\nb', 'a\nb'), {start: 1, end: 3, insert: '\n'});

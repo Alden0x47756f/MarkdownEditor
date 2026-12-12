@@ -57,9 +57,9 @@ export function textareaEdit(raw, nextValue, preferredEol = '\n', retainLineEndi
 // Apply a non-user change (rebasing an image URL on Save As) through a
 // history stack. Work from the current text toward older or future states.
 // In each state 'current' is the string that would be replaced by 'other'.
-function relocateStack(stack, current, other, at, before, after) {
+function relocateStack(stack, current, other, at, before, after, from = stack.length - 1) {
   const delta = after.length - before.length;
-  for (let i = stack.length - 1; i >= 0; i--) {
+  for (let i = from; i >= 0; i--) {
     const edit = stack[i], value = edit[current], next = edit[other];
     const end = edit.start + value.length;
     if (at + before.length <= edit.start) {
@@ -126,8 +126,38 @@ export class DocumentText {
     if (this.beforeComposition === null) this.record(start, removed, insert);
     return true;
   }
-  relocate(changes, positions = []) {
+  // Only a cross-directory Save As requests these patches. The host needs the
+  // enclosing Markdown to distinguish a restored image from a code example.
+  relocationHistory() {
+    const branches = [];
+    for (const undo of [true, false]) {
+      const stack = undo ? this.undoStack : this.redoStack;
+      const steps = [];
+      let last = 0;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const edit = stack[i];
+        const insert = undo ? edit.removed : edit.insert;
+        const candidate = /!\[|<img\b|\]:/i.test(insert);
+        steps.push({ start: edit.start, drop: (undo ? edit.insert : edit.removed).length, insert, candidate });
+        if (candidate) last = steps.length;
+      }
+      if (last) branches.push({ undo, steps: steps.slice(0, last) });
+    }
+    return branches;
+  }
+  relocate(changes, positions = [], history = []) {
     this.endComposition();
+    // Start with the oldest restoration. Its offsets still refer to the
+    // original document. Newer changes then move these edits along with it.
+    for (const { undo, depth, start, end, insert } of history) {
+      const stack = undo ? this.undoStack : this.redoStack;
+      const i = stack.length - 1 - depth;
+      const other = undo ? 'removed' : 'insert';
+      const edit = stack[i], value = edit[other];
+      relocateStack(stack, undo ? 'insert' : 'removed', other, edit.start + start,
+        value.slice(start, end), insert, i - 1);
+      edit[other] = value.slice(0, start) + insert + value.slice(end);
+    }
     // Positions are UTF-16 offsets in the pre-save document. Walk from the
     // end so earlier image ranges remain valid, even for mixed line endings.
     let tail = this.text.length;
