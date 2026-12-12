@@ -24,6 +24,34 @@ export async function checkLocalEditing(page, send, snapshot) {
   await send({ type: 'saveSnapshot', token: 'save-failed' });
   await send({ type: 'command', id: 'undo' });
   assert.equal((await message()).modified, false);
+  // Save As can acknowledge an older document if input finishes between
+  // taking the snapshot and replacing a slow network file.
+  const originalPath = '![图](a.png)', movedPath = '![图](../a.png)';
+  const captured = 'pin\r\n\r\n' + originalPath + '\r\n\r\n保留正文';
+  const at = captured.indexOf('a.png');
+  const changes = [{ start: at, end: at + 5, insert: '../a.png' }];
+  const relocated = captured.replace(originalPath, movedPath);
+  for (const [from, to] of [['pin', '拼'], ['a.png', '换图.png'], ['保留正文', '仍然保留'],
+    ['a.png', 'https://example.org/other.jpg']]) {
+    // A renamed file keeps its directory. A completely new URL supersedes it.
+    const expected = relocated.replace(to.startsWith('https:') ? '../a.png' : from, to);
+    await send({ type: 'load', text: captured, source: true });
+    await send({ type: 'moveSnapshot', token: 'old-paths' });
+    await page.locator('#source').evaluate((el, word) => {
+      el.focus();
+      const start = el.value.indexOf(word);
+      el.setSelectionRange(start, start + word.length);
+    }, from);
+    await page.keyboard.insertText(to);
+    await send({ type: 'saved', changes });
+    assert.equal(await snapshot(), expected);
+    assert.equal((await message()).modified, true);
+    await send({ type: 'command', id: 'undo' });
+    assert.equal(await snapshot(), relocated);
+    assert.equal((await message()).modified, false);
+    await send({ type: 'command', id: 'redo' });
+    assert.equal(await snapshot(), expected);
+  }
   const original = ['编辑第一段', '编辑第二段', '下一段', '![图片](<../插图/a%23 b.png>)', '~~~js\nconst a = 1;\n~~~',
     ...Array.from({ length: 130 }, (_, i) => '第 ' + i + ' 段 **备注**')].join('\r\n\r\n');
   await send({ type: 'load', text: original });

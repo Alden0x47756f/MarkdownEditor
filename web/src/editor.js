@@ -931,15 +931,16 @@ function documentPositions() {
   return [pos, end];
 }
 
-function relocateDocument(changes, history = []) {
+function relocateDocument(snapshot, changes, history = []) {
   // Saving to a new directory is still the same document. Keep the editor,
   // scroll position and undo history when local image URLs are adjusted.
-  if (!changes.length && !paper.querySelector('img')) {
-    if (history.length) doc.relocate([], [], history);
-    return;
-  }
+  const refresh = changes.length || paper.querySelector('img');
+  if (!refresh && !history.length) return;
+  finishComposition();
   const editing = !!area();
-  const [start, end] = doc.relocate(changes, documentPositions(), history);
+  const { saved, positions: [start, end] } = doc.relocateSaved(snapshot, changes, documentPositions(), history);
+  savedText = saved;
+  if (!refresh) return;
   const top = sourceMode ? source.scrollTop : scrollY;
   redraw();
   lastPosition = start;
@@ -3217,6 +3218,7 @@ function fitPrintMath() {
 
 let htmlSections;
 async function prepareExport(token, baseUrl, htmlDestination) {
+  finishComposition();
   cancelEmptyPair('export');
   const outline = htmlDestination && (context.segmented ? (htmlSections ??= htmlOutline(context)) : htmlOutline(context));
   const printed = layout(doc.text, outline ? { ...context, htmlOutline: outline } : context);
@@ -3275,14 +3277,7 @@ bridge?.addEventListener('message', ({ data }) => {
       const snapshot = saveCandidate;
       savedText = snapshot.text;
       saveCandidate = null;
-      if (data.changes) {
-        const unchanged = doc.text === savedText;
-        // Depths in the reply are relative to the two stacks at snapshot time.
-        const sameHistory = unchanged && doc.beforeComposition === null &&
-          doc.undoStack.at(-1) === snapshot.undo && doc.redoStack.at(-1) === snapshot.redo;
-        relocateDocument(data.changes, sameHistory ? data.history : []);
-        if (unchanged) savedText = doc.text;
-      }
+      if (data.changes) relocateDocument(snapshot, data.changes, data.history);
       send('change', { modified: doc.text !== savedText });
       break;
     }

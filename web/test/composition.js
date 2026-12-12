@@ -102,6 +102,19 @@ export async function checkComposition(page, send, snapshot) {
       await command('undo');
       assert.equal(await snapshot(), raw, 'undo the preceding edit ' + selector);
     }
+    for (const type of ['export', 'exportHtml']) {
+      await send({ type: 'load', text: '# 标题\r\n\r\n正文' });
+      await page.locator('#paper h1').click();
+      await page.keyboard.press('End');
+      await compose('输入');
+      const token = 'ime-' + type;
+      await send({ type, token, baseUrl: 'file:///source.md', outputUrl: 'file:///result.html' });
+      await page.waitForFunction(key => window.records.some(r => r.token === key), token);
+      assert.equal(await page.locator('#print h1').textContent(), '标题输入');
+      await send({ type: 'exportEnd' });
+      await command('undo');
+      assert.equal(await snapshot(), '# 标题\r\n\r\n正文');
+    }
   } finally { await session.detach(); }
   console.log('Passed IME drafts, cancelled selections and single-step undo across seven editing surfaces.');
 }

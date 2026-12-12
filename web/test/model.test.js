@@ -42,6 +42,32 @@ test('editing part of an image destination before Save As never splices adjacent
   assert.equal(doc.text, '![a](../b.png) 结束');
 });
 
+test('late path changes follow edits and the live caret across a save acknowledgement', () => {
+  const doc = new DocumentText();
+  const raw = '前\n![图](a.png)\r\n尾';
+  const capture = () => ({ text: doc.text, undo: doc.undoStack.at(-1), redo: doc.redoStack.at(-1) });
+  for (const op of ['insert', 'undo', 'branch']) {
+    doc.load(raw);
+    const prefix = '新输入的文字比原来图片所在位置还要长';
+    if (op !== 'insert') doc.replace(0, 0, prefix);
+    const stamp = capture();
+    const start = stamp.text.indexOf('a.png');
+    if (op === 'insert') doc.replace(0, 0, prefix);
+    else doc.history(false);
+    if (op === 'branch') doc.replace(0, 1, '另');
+    const caret = doc.text.indexOf('\n');
+    const expected = doc.text.replace('a.png', '../a.png');
+    const result = doc.relocateSaved(stamp, [{ start, end: start + 5, insert: '../a.png' }], [caret, doc.text.length]);
+    assert.equal(doc.text, expected);
+    assert.equal(result.saved, stamp.text.replace('a.png', '../a.png'));
+    assert.deepEqual(result.positions, [caret, expected.length], op);
+    doc.history(op === 'undo');
+    assert.equal(doc.text, op === 'branch' ? raw.replace('a.png', '../a.png') : result.saved);
+    doc.history(op !== 'undo');
+    assert.equal(doc.text, expected);
+  }
+});
+
 test('Save As maps deleted images on both history branches and keeps older edits aligned', () => {
   const doc = new DocumentText();
   doc.load('![a](a.png)\r\n末尾');
