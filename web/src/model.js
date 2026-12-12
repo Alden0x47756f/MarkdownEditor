@@ -171,7 +171,7 @@ export class DocumentText {
           return pos;
         }
         if (pos <= edit.start) return pos;
-        if (pos >= edit.start + old.length) return pos + next.length - old.length;
+        if (pos > edit.start + old.length) return pos + next.length - old.length;
         if (rewind) attached[i] = { edit, tail: edit.start + old.length - pos };
         return edit.start;
       });

@@ -115,6 +115,24 @@ export async function checkComposition(page, send, snapshot) {
       await command('undo');
       assert.equal(await snapshot(), '# 标题\r\n\r\n正文');
     }
+    // Chromium sometimes emits a normal DOM edit while the IME range is
+    // still active. The following letter must survive a move to another cell.
+    for (const raw of ['- **前中后**\r\n- 留', '| 名 | 备注 |\r\n| --- | --- |\n| *前中后* | 留 |']) {
+      for (const key of ['Enter', 'Shift+Enter', 'Space', 'Tab', 'Control+b', 'x']) {
+        await send({ type: 'load', text: raw });
+        await page.locator('#paper strong,#paper em').click();
+        await selectMiddleCharacter();
+        await compose('pin');
+        await compose('拼');
+        await page.keyboard.press(key);
+        if (key !== 'x') await page.keyboard.press('x');
+        await page.getByText('留', { exact: true }).click();
+        const text = await snapshot();
+        if (key === 'Control+b') {
+          assert.ok(text.includes('拼') && text.includes('x') && !text.includes('中'), key + ': ' + text);
+        } else assert.equal(text, raw.replace('中', '拼x'), key);
+      }
+    }
   } finally { await session.detach(); }
   console.log('Passed IME drafts, cancelled selections and single-step undo across seven editing surfaces.');
 }

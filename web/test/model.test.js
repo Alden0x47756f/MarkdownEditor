@@ -57,10 +57,11 @@ test('late path changes follow edits and the live caret across a save acknowledg
     if (op === 'branch') doc.replace(0, 1, '另');
     const caret = doc.text.indexOf('\n');
     const expected = doc.text.replace('a.png', '../a.png');
-    const result = doc.relocateSaved(stamp, [{ start, end: start + 5, insert: '../a.png' }], [caret, doc.text.length]);
+    const startOfLine = doc.text.startsWith(prefix) ? prefix.length : 0;
+    const result = doc.relocateSaved(stamp, [{ start, end: start + 5, insert: '../a.png' }], [startOfLine, caret, doc.text.length]);
     assert.equal(doc.text, expected);
     assert.equal(result.saved, stamp.text.replace('a.png', '../a.png'));
-    assert.deepEqual(result.positions, [caret, expected.length], op);
+    assert.deepEqual(result.positions, [startOfLine, caret, expected.length], op);
     doc.history(op === 'undo');
     assert.equal(doc.text, op === 'branch' ? raw.replace('a.png', '../a.png') : result.saved);
     doc.history(op !== 'undo');

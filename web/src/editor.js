@@ -341,12 +341,21 @@ function finishComposition() {
   (active?.rich?.root ?? area())?.focus({ preventScroll: true });
 }
 
-// Ctrl+Z can arrive as historyUndo while the keydown still belongs to the
-// IME. A browser-only undo would leave the draft in the next file snapshot.
+// A normal, cancelable browser edit can arrive *before* compositionend.
+// Letting it mutate only the DOM strands the candidate and the next keys
+// outside the document. Leave actual IME updates and cancellation untouched.
 document.addEventListener('beforeinput', e => {
-  if (e.inputType !== 'historyUndo' || !e.cancelable || !(active?.rich?.composition || composingField)) return;
+  if (e.isComposing || !e.cancelable || e.defaultPrevented || !(active?.rich?.composition || composingField)) return;
+  const undo = ['historyUndo', 'deleteContentBackward', 'deleteContentForward'].includes(e.inputType);
+  const text = e.inputType === 'insertText' && e.data;
+  if (!undo && !text && e.inputType !== 'insertParagraph' && e.inputType !== 'insertLineBreak') return;
   e.preventDefault();
-  command('undo');
+  e.stopPropagation();
+  if (undo) return command('undo');
+  finishComposition();
+  // Space or Return confirms the candidate. A subsequent real character
+  // belongs at the resulting caret, even in an inline source fragment.
+  if (text && text !== ' ') typeSelection(text);
 }, true);
 
 function setCaret(input, raw, rawPos, selectEnd = rawPos) {
@@ -2925,7 +2934,20 @@ function shortcutKey(event) {
 }
 document.addEventListener('keydown', e => {
   if (!['ArrowUp','ArrowDown'].includes(e.key) || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) verticalColumn = null;
-  if (e.isComposing || e.keyCode === 229) return;
+  if (e.keyCode === 229) return;
+  if (e.isComposing) {
+    if (active?.rich?.composition || composingField) {
+      const bind = shortcuts[shortcutKey(e).toLowerCase()];
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        finishComposition();
+      } else if ((e.ctrlKey || e.metaKey) && bind && Object.hasOwn(inlineDelimiters, bind)) {
+        e.preventDefault();
+        command(bind);
+      }
+    }
+    return;
+  }
   const check = e.target.closest?.('.check[role="checkbox"]');
   if (check && (e.key === ' ' || e.key === 'Enter') && !e.altKey && !e.ctrlKey && !e.metaKey) {
     e.preventDefault();
