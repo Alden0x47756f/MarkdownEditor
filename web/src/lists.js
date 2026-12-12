@@ -134,8 +134,8 @@ export class ListRun {
     const index = this.offsets.findIndex(value => value >= offset - this.start);
     return index < 0 ? this.value.length : index;
   }
-  rewrite(value, eol) {
-    const delta = replacement(this.value, value);
+  rewrite(value, eol, caret) {
+    const delta = replacement(this.value, value, caret);
     const first = this.offsets[delta.start], last = this.offsets[delta.end];
     const offsets = this.offsets.slice(0, delta.start + 1);
     let inserted = '';

@@ -24,11 +24,14 @@ export function rawIndex(text, index) {
   return cursor;
 }
 
-export function replacement(before, after) {
+export function replacement(before, after, caret = after.length) {
   let prefix = 0;
   let a = before.length;
   let b = after.length;
-  while (prefix < a && prefix < b && before[prefix] === after[prefix]) prefix++;
+  // Repeated glyphs can make several patches appear equivalent. A native
+  // caret just after typing/deleting disambiguates the changed occurrence.
+  const limit = Math.min(a, b, caret - Math.max(0, b - a));
+  while (prefix < limit && before[prefix] === after[prefix]) prefix++;
   while (a > prefix && b > prefix && before[a - 1] === after[b - 1]) { a--; b--; }
   const split = (text, i) => i > 0 && i < text.length &&
     /^(?:\r\n|[\uD800-\uDBFF][\uDC00-\uDFFF])$/.test(text.slice(i - 1, i + 1));
@@ -39,8 +42,8 @@ export function replacement(before, after) {
 
 // A textarea exposes LF even when the backing file has mixed Windows/Unix endings.
 // Translate just its changed span. Existing line endings around that span survive.
-export function textareaEdit(raw, nextValue, preferredEol = '\n', retainLineEndings = false) {
-  const delta = replacement(normalize(raw), nextValue);
+export function textareaEdit(raw, nextValue, preferredEol = '\n', retainLineEndings = false, caret) {
+  const delta = replacement(normalize(raw), nextValue, caret);
   const start = rawIndex(raw, delta.start);
   const end = rawIndex(raw, delta.end);
   const endings = raw.slice(start, end).match(retainLineEndings ? /\r\n|\r|\n/g : /\r\n|\r|\n/);
@@ -101,19 +104,24 @@ export class DocumentText {
   beginComposition() {
     this.beforeComposition = this.text;
   }
-  endComposition(accept = true) {
+  endComposition(accept = true, caret) {
     const before = this.beforeComposition;
     if (before === null) return;
     this.beforeComposition = null;
     if (!accept) { this.text = before; return; }
     if (before !== this.text) {
-      const { start, end, insert } = replacement(before, this.text);
+      const { start, end, insert } = replacement(before, this.text, caret);
       this.record(start, before.slice(start, end), insert);
     }
   }
   replace(start, end, insert) {
     const removed = this.text.slice(start, end);
     if (removed === insert) return false;
+    // The two sides are complete lines, even when removing the text between
+    // a lone CR and a lone LF. Extend the touching CR so it cannot consume
+    // the next line's LF. Store that extra byte in this same undo operation.
+    if (this.text[start - 1] === '\r' && insert.startsWith('\n')) insert = '\n' + insert;
+    if ((insert.at(-1) ?? this.text[start - 1]) === '\r' && this.text[end] === '\n') insert += '\n';
     this.text = this.text.slice(0, start) + insert + this.text.slice(end);
     if (this.beforeComposition === null) this.record(start, removed, insert);
     return true;

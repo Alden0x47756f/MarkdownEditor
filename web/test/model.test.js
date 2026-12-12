@@ -85,3 +85,28 @@ test('replacement newlines adopt adjacent original convention', () => {
   const patch = textareaEdit(file, 'o\nne\ntwo\nend');
   assert.equal(file.slice(0, patch.start) + patch.insert + file.slice(patch.end), 'o\r\nne\r\ntwo\nend');
 });
+
+test('native edits keep the actual caret boundary among repeated characters', () => {
+  assert.deepEqual(replacement('😀😀', '😀', 0), { start: 0, end: 2, insert: '' });
+  assert.deepEqual(replacement('ababa', 'abababa', 3), { start: 1, end: 1, insert: 'ba' });
+  const raw = 'A\r\n\n\r\nB';
+  assert.deepEqual(textareaEdit(raw, 'A\n\nB', '\n', false, 1), { start: 1, end: 3, insert: '' });
+  assert.deepEqual(textareaEdit(raw, 'A\n\nB', '\n', false, 2), { start: 3, end: 4, insert: '' });
+});
+
+test('joining a lone CR to a lone LF preserves both logical line breaks', () => {
+  for (const [text, first, last, insert] of [
+    ['A\rB\nC', 2, 3, ''], ['A\rB', 2, 2, '\n'], ['A\nB', 1, 1, '\r'],
+    ['A\rB\nC', 2, 3, '\nX\r']
+  ]) {
+    const doc = new DocumentText();
+    doc.load(text);
+    const expected = normalize(text.slice(0, first)) + normalize(insert) + normalize(text.slice(last));
+    doc.replace(first, last, insert);
+    assert.equal(normalize(doc.text), expected);
+    doc.history(false);
+    assert.equal(doc.text, text);
+    doc.history(true);
+    assert.equal(normalize(doc.text), expected);
+  }
+});

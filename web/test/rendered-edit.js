@@ -8,6 +8,26 @@ export async function checkRenderedEditing(page, send, snapshot) {
     const node = el.firstChild;
     getSelection().setBaseAndExtent(node, a, node, b);
   }, [start,end]);
+  await load('A\rB\nC');
+  await page.locator('#paper p').click();
+  await select('p', 2);
+  await page.keyboard.press('Delete');
+  assert.equal(await snapshot(), 'A\r\n\nC');
+  await page.keyboard.insertText('新');
+  assert.equal(await snapshot(), 'A\r\n新\nC');
+  await command('undo');
+  await command('undo');
+  assert.equal(await snapshot(), 'A\rB\nC');
+  for (const [text, row] of [['- 😀😀', 'li'], ['|X|Y|\n|-|-|\n|😀😀|字|', 'td'], ['~~~\n😀😀\n~~~', 'pre']]) {
+    await load(text);
+    await page.locator('#paper ' + row).first().click();
+    await page.keyboard.press('Home');
+    await page.keyboard.press('Delete');
+    assert.equal(await snapshot(), text.replace('😀😀', '😀'));
+    await command('undo');
+    assert.equal(await snapshot(), text);
+    assert.equal(await page.evaluate(() => document.activeElement.selectionStart), 2, row);
+  }
   const padded = '| 来源 | 大小 |\n| --- | --- |\n| 魔**塔 **社区 | 1.38** G**B |';
   await load(padded);
   assert.deepEqual(await page.locator('#paper td strong').allTextContents(), ['塔 ', ' G']);

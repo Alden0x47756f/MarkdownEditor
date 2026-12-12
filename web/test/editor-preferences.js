@@ -32,6 +32,34 @@ export async function checkEditorPreferences(page, send, snapshot) {
     assert.equal(await snapshot(), '*note*\r\n[');
   }
   await prefs({ copyLine: true, copyMarkdown: true });
+  for (const [key, expected] of [['Delete', 'A\r\n\r\nB'], ['Backspace', 'A\n\r\nB']]) {
+    const raw = 'A\r\n\n\r\nB';
+    await load(raw, true);
+    await select(2);
+    await page.keyboard.press(key);
+    assert.equal(await snapshot(), expected);
+    await command('undo');
+    assert.equal(await snapshot(), raw);
+    await command('redo');
+    assert.equal(await snapshot(), expected);
+  }
+  for (const source of [false, true]) {
+    await load('A\rB\nC', source);
+    if (!source) await page.locator('#paper p').click();
+    await select(2);
+    await page.keyboard.press('Delete');
+    assert.equal(await snapshot(), 'A\r\n\nC');
+    await command('undo');
+    assert.equal(await snapshot(), 'A\rB\nC');
+    await command('redo');
+    assert.equal(await snapshot(), 'A\r\n\nC');
+  }
+  await load('😀😀', true);
+  await select(0);
+  await page.keyboard.press('Delete');
+  await command('undo');
+  assert.equal(await snapshot(), '😀😀');
+  assert.equal(await page.locator('#source').evaluate(input => input.selectionStart), 2);
   await load('one\r\ntwo\nthree', true, '\r\n');
   await select(6);
   assert.equal((await clipboard('copy')).text, 'two\n');

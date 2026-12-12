@@ -166,8 +166,8 @@ export function cellRegion(model, cell, pos) {
       if (i < 0 || i >= this.value.length) return this.value.length;
       return i === 0 ? 0 : graphemes.segment(this.value).containing(i).index;
     },
-    rewrite(value) {
-      const delta = replacement(this.value, value);
+    rewrite(value, eol, caret) {
+      const delta = replacement(this.value, value, caret);
       const a = points[delta.start], b = points[delta.end];
       const encoded = [], added = [];
       let size = a;

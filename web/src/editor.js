@@ -245,15 +245,18 @@ function syncInput(event, retainLineEndings = false) {
       return;
     }
   }
-  const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol))
-    : textareaEdit(raw, input.value, doc.eol, retainLineEndings);
+  const caret = event?.inputType ? input.selectionEnd : undefined;
+  const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol, caret),
+    caret == null ? undefined : region.sourcePosition(caret) - range.start)
+    : textareaEdit(raw, input.value, doc.eol, retainLineEndings, caret);
   const gap = delta.insert && !(active?.listPart && /^[ \t]/.test(delta.insert)) ? active?.pendingGap || '' : '';
   delta.insert = gap + delta.insert;
+  const previousLength = doc.text.length;
   if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert)) return;
   if (active) {
     active.pendingGap = '';
     active.start += gap.length;
-    active.end += delta.insert.length - (delta.end - delta.start);
+    active.end += doc.text.length - previousLength;
     if (active.fence) {
       active.sizer.textContent = input.value + '\n';
       numberCode(active.sizer.parentElement, active.sizer.textContent);
@@ -287,7 +290,7 @@ document.addEventListener('compositionend', e => {
   if (e.target !== composingField?.input) return;
   const { start, end } = composingField;
   composingField = null;
-  doc.endComposition(e.data !== '');
+  doc.endComposition(e.data !== '', selectedPosition(true));
   if (e.data === '') {
     const scroll = source.scrollTop;
     editAt(start, end);
@@ -425,7 +428,16 @@ function replaceRendered(first, last, insert, caret, selectionEnd = caret, force
   }
   const gap = insert ? pendingGap : '';
   const suffix = ruleSeparatorAfter(last, insert);
+  const previousLength = doc.text.length;
   const committed = doc.replace(start + first, start + last, gap + insert + suffix);
+  const extra = doc.text.length - previousLength - (gap.length + insert.length + suffix.length - (last - first));
+  if (extra) {
+    // A CR and LF at opposite edges must stay on separate logical lines.
+    // Rebuild the host since its raw-to-visible offsets have changed.
+    if (caret >= first + insert.length) caret += extra;
+    if (selectionEnd >= first + insert.length) selectionEnd += extra;
+    forceRender = true;
+  }
   lastPosition = start + gap.length + caret;
   if (!committed && !forceRender) {
     rich.positions(caret, selectionEnd);
