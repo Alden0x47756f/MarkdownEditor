@@ -6,6 +6,33 @@ export async function checkBlockBoundaries(page, send, snapshot) {
   const click = text => page.getByText(text, { exact: true }).click();
   const undo = () => send({ type: 'command', id: 'undo' });
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const [id, marker] of [['codeBlock', '\x60\x60\x60'], ['mathBlock', '$$'],
+    ['hr', '---'], ['toc', '[TOC]'], ['table', '|  |\n| --- |']]) {
+    const before = '前 **甲乙丙丁** 后';
+    await load(before);
+    await page.locator('#paper strong').evaluate(el => getSelection().setBaseAndExtent(el.firstChild, 1, el.firstChild, 3));
+    if (id === 'table') await send({ type: 'insertTable', columns: 1, rows: 1 });
+    else await send({ type: 'command', id });
+    const wrap = id === 'codeBlock' || id === 'mathBlock';
+    const block = wrap ? marker + '\n乙丙\n' + marker : marker;
+    const left = wrap ? '甲' : '甲乙丙';
+    assert.equal(await snapshot(), '前 **' + left + '**\n\n' + block + '\n\n**丁** 后', id);
+    await undo();
+    assert.equal(await snapshot(), before);
+  }
+  for (const [text, left, right, expected] of [
+    ['前 *甲乙* 后', 'em', 'em', '前 \n\n~~~\n甲乙\n~~~\n\n 后'],
+    ['前 [甲乙](https://example.org) 后', 'a', 'a', '前 \n\n~~~\n甲乙\n~~~\n\n 后'],
+    ['前 **甲乙** 和 *丙丁* 后', 'strong', 'em', '前 **甲**\n\n~~~\n乙 和 丙\n~~~\n\n*丁* 后']
+  ]) {
+    await load(text);
+    await page.locator('#paper p').evaluate((p, [a, b]) => getSelection().setBaseAndExtent(
+      p.querySelector(a).firstChild, a === b ? 0 : 1, p.querySelector(b).firstChild, a === b ? 2 : 1), [left, right]);
+    await send({ type: 'command', id: 'codeBlock' });
+    assert.equal(await snapshot(), expected.replaceAll('~~~', '\x60\x60\x60'));
+    await undo();
+    assert.equal(await snapshot(), text);
+  }
   for (const mark of ['**', '*', '\x60', '***', '~~']) {
     for (const [gap, key] of [['\r\n\r\n', 'Delete'], ['\n\n', 'Backspace'], ['\r\n', 'Delete'], [' + ', 'Backspace']]) {
       const original = '前' + mark + '甲' + mark + gap + mark + '乙' + mark + '后';

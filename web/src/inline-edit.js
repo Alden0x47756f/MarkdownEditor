@@ -29,18 +29,41 @@ export function markRanges(raw, base = 0) {
 export function splitMarks(text, start, end, spans) {
   let closing = '', opening = '';
   for (const span of spans) {
-    if (start < span.inner || end > span.insideEnd) continue;
-    // At either visible edge, keep the entire run on the nonempty side.
-    if (start === end && start === span.inner) start = end = span.first;
-    else if (start === end && end === span.insideEnd) start = end = span.last;
-    else {
-      if (start === span.inner) start = span.first;
-      else closing += text.slice(span.insideEnd, span.last);
-      if (end === span.insideEnd) end = span.last;
-      else opening = text.slice(span.first, span.inner) + opening;
-    }
+    // The selection may start in one style and end in another. At either
+    // visible edge, keep the complete run on the nonempty side.
+    if (start === span.inner) start = span.first;
+    else if (start === span.insideEnd) start = span.last;
+    else if (start > span.inner && start < span.insideEnd) closing += text.slice(span.insideEnd, span.last);
+    if (end === span.inner) end = span.first;
+    else if (end === span.insideEnd) end = span.last;
+    else if (end > span.inner && end < span.insideEnd) opening = text.slice(span.first, span.inner) + opening;
   }
   return { start, end, closing, opening };
+}
+
+export function splitForBlock(text, first, last) {
+  const [left, after] = logicalLine(text, first);
+  const spans = markRanges(text.slice(left, after), left);
+  if (last >= after && last > first) {
+    const [right, end] = logicalLine(text, last);
+    spans.push(...markRanges(text.slice(right, end), right));
+  }
+  const split = splitMarks(text, first, last, spans);
+  // Keep complete source constructs in a code selection. A delimiter whose
+  // partner survives outside the selection is handled by splitMarks instead.
+  const omit = [];
+  for (const span of spans) {
+    if (first >= span.inner && first <= span.insideEnd && last >= span.last)
+      omit.push([span.insideEnd, span.last]);
+    if (last >= span.inner && last <= span.insideEnd && first <= span.first)
+      omit.push([span.first, span.inner]);
+  }
+  let body = '', cursor = first;
+  for (const [a, b] of omit.sort((x, y) => x[0] - y[0])) {
+    body += text.slice(cursor, a);
+    cursor = b;
+  }
+  return { ...split, body: body + text.slice(cursor, last) };
 }
 
 export function expandEmptyMarks(raw, first, last) {

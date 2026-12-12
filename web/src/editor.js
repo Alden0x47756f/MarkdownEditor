@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
 import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
-import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitMarks } from './inline-edit.js';
+import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitForBlock, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -1928,6 +1928,8 @@ function insertBlock(id, dimensions) {
     caret = id === 'table' ? 2 : body.length;
   }
   let start = selectedPosition(), end = selectedPosition(true);
+  let rawSelection = selectionLength ? doc.text.slice(start, end) : '';
+  let closing = '', opening = '';
   if (cell) {
     // Markdown tables have no block-level children. Leave the entire
     // current row untouched even when text is selected inside the cell.
@@ -1935,6 +1937,9 @@ function insertBlock(id, dimensions) {
     if (!bounds) return;
     start = end = bounds.end;
   } else if (id === 'table' && active?.fence) start = end = active.fence.end;
+  else if (reading && !active?.fence && !active?.formula && !editorOptions.revealMarkupOnFocus) {
+    ({ start, end, closing, opening, body: rawSelection } = splitForBlock(doc.text, start, end));
+  }
   const before = doc.text.slice(0, start);
   const after = doc.text.slice(end);
   const left = !before || /\n[ \t]*\n$/.test(normalize(before)) ? '' : /[\r\n]$/.test(before) ? '\n' : '\n\n';
@@ -1944,11 +1949,10 @@ function insertBlock(id, dimensions) {
     return;
   }
   const newline = (doc.text.slice(start, end).match(/\r\n|\r|\n/) || after.match(/\r\n|\r|\n/))?.[0] || doc.eol;
-  const gaps = active?.pendingGap || left.replace(/\n/g, newline);
+  const gaps = closing + (active?.pendingGap || left.replace(/\n/g, newline));
   const prefix = body.slice(0, caret).replace(/\n/g, newline);
-  const rawSelection = selectionLength ? doc.text.slice(start, end) : '';
   const suffix = body.slice(caret + selectionLength).replace(/\n/g, newline);
-  doc.replace(start, end, gaps + prefix + rawSelection + suffix + right.replace(/\n/g, newline));
+  doc.replace(start, end, gaps + prefix + rawSelection + suffix + right.replace(/\n/g, newline) + opening);
   const point = start + gaps.length + prefix.length;
   if (reading && sourceMode) { sourceMode = false; send('mode', { source: false }); }
   editAt(point, point + rawSelection.length);
