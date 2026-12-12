@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import setextHeading from 'markdown-it/lib/rules_block/lheading.mjs';
 import parseInlineImage from 'markdown-it/lib/rules_inline/image.mjs';
 import parseInlineLink from 'markdown-it/lib/rules_inline/link.mjs';
+import emphasis from 'markdown-it/lib/rules_inline/emphasis.mjs';
 import katex from 'katex';
 import texmath from 'markdown-it-texmath';
 import sub from 'markdown-it-sub';
@@ -33,6 +34,51 @@ function highlight(code, language) {
 const md = new MarkdownIt({ html: true, linkify: true, highlight });
 const esc = md.utils.escapeHtml;
 md.use(sub).use(sup).use(mark);
+
+// Opening quotes, code and links can sit next to CJK text without a space.
+// Let the regular inline parser own nesting, escaping and link destinations.
+const ideograph = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const doubleStars = new WeakMap();
+md.inline.ruler.at('emphasis', (state, silent) => {
+  const first = state.pos;
+  if (!emphasis.tokenize(state, silent)) return false;
+  const { src, pos, delimiters } = state;
+  const width = pos - first;
+  if (src[first] !== '*' || width > 3) return true;
+  const before = src.slice(Math.max(0, first - 2), first);
+  const after = src.slice(pos, Math.min(state.posMax, pos + 2));
+  const open = ideograph.test(before.at(-1)) && /^[\p{P}\p{S}]/u.test(after);
+  const close = ideograph.test(after[0]) && /[\p{P}\p{S}]$/u.test(before);
+  const start = delimiters.length - width;
+  for (let i = start; i < delimiters.length; i++) {
+    if (open) delimiters[i].open = true;
+    if (close) delimiters[i].close = true;
+  }
+  if (width !== 2) return true;
+
+  // Padded bold can enclose multiple tokens. Pair it before balancing, so
+  // in "甲** A **乙** B **丙" the two middle markers don't emphasize 乙.
+  const prior = doubleStars.get(delimiters);
+  const leftSpace = /[ \t\u3000]$/u.test(before);
+  const rightSpace = /^[ \t\u3000]/u.test(after);
+  if (prior && (delimiters[start].close || leftSpace)) {
+    doubleStars.delete(delimiters);
+    if (prior.space || leftSpace) {
+      const body = src.slice(prior.pos, first);
+      if (body.trim() && !/[\r\n]/.test(body)) {
+        for (let n = 0; n < 2; n++) {
+          delimiters[prior.start + n].open = true;
+          delimiters[prior.start + n].close = false;
+          delimiters[start + n].open = false;
+          delimiters[start + n].close = true;
+        }
+      }
+    }
+  } else if (delimiters[start].open || rightSpace) {
+    doubleStars.set(delimiters, { start, pos, space: rightSpace });
+  }
+  return true;
+});
 
 // A prefix being typed is not necessarily a list or a fence. Keep the
 // incomplete line editable (including empty shortcut pairs with no glyphs)

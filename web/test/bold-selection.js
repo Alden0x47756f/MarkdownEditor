@@ -87,6 +87,9 @@ export async function checkBoldSelection(page, send, snapshot) {
     ['前~~中文~~后', 1, 2, '中', 's'],
     ['前[中文](file.md)后', 2, 4, '文后', 'a'],
     ['前中。后', 1, 3, '中。'],
+    ['a_file_name.txt', 1, 7, '_file_'],
+    ['前__中文__后', 1, 7, '__中文__'],
+    ['_x_**y**z', 1, 2, ''],
     ['前****中文****后', 1, 3, '']
   ]) {
     await load(original);
@@ -100,6 +103,21 @@ export async function checkBoldSelection(page, send, snapshot) {
     if (other === 'a') assert.ok((await snapshot()).includes('](file.md)'));
     await undo();
     assert.equal(await snapshot(), original);
+  }
+  for (const [source, content] of [
+    ['前**“重要”**后', '“重要”'], ['**【注意】**这里', '【注意】'],
+    ['按**[按钮](a.md)**操作', '按钮'], ['用**\x60Ctrl+S\x60**保存', 'Ctrl+S'],
+    ['前**图标🙂**后', '图标🙂'], ['文**含 *强调* 和空格 **后', '含 强调 和空格 '],
+    ['前** 甲 **中** 乙 **后', ' 甲  乙 '], ['前** 甲**和**乙 **后', ' 甲乙 '],
+    ['**编号**，**状态**。', '编号状态'], ['甲**乙**丙**丁**戊', '乙丁']
+  ]) {
+    await load(source);
+    assert.equal((await page.locator('#paper strong').allTextContents()).join(''), content, source);
+    assert.equal(await snapshot(), source);
+  }
+  for (const source of ['my__file__name', '2 * 3 * 4', '\x60前**“原文”**后\x60', '前\\*\\*（字）\\*\\*后']) {
+    await load(source);
+    assert.equal(await page.locator('#paper :is(strong,em)').count(), 0, source);
   }
   console.log('Passed mixed, adjacent, nested and multiline emphasis selections, including real list and table drags.');
 }

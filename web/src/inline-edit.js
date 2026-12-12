@@ -228,7 +228,7 @@ function setEmphasis(parts, enable) {
   return parts.length > 0 && parts.every(p => p.styled);
 }
 
-function renderEmphasis(raw, parts, [open, close], html = false) {
+function renderEmphasis(raw, parts, [open, close], html = false, literalUnderscores = false) {
   let insert = '', left, after;
   function write(items, covered) {
     let active = false;
@@ -244,11 +244,16 @@ function renderEmphasis(raw, parts, [open, close], html = false) {
         write(p.children, covered || active);
         insert += tag ? '</' + tag + '>' : raw.slice(m.insideEnd, m.last);
       } else {
+        let text = raw.slice(p.left, p.right);
         if (p.pick) {
           left ??= insert.length + p.pick.first - p.left;
-          after = insert.length + p.pick.last - p.left;
+          // A filename can contain literal underscores which would become
+          // emphasis after wrapping. Do not touch code or link destinations.
+          if (literalUnderscores && p.pick.first === p.left && p.pick.last === p.right)
+            text = text.replace(/\\.|_/gu, token => token === '_' ? '\\_' : token);
+          after = insert.length + text.length - (p.right - p.pick.last);
         }
-        insert += raw.slice(p.left, p.right);
+        insert += text;
       }
     }
     if (active) insert += close;
@@ -267,7 +272,14 @@ function emphasisLine(raw, id, first, last, begin, endOfGroup) {
   if (!/[*_~\x60<\[=^\\$]/.test(line) && !/[\p{P}\p{S}]/u.test(raw[first] + raw[last - 1]))
     return { full: false, edit: () => formatRun(raw, first, last, id) };
   const root = inlineRoot(line);
-  const spans = markRanges(line, from, root).filter(s => s.first <= last && s.last >= first);
+  const marks = markRanges(line, from, root);
+  let a = first, b = last;
+  for (const mark of marks) if (mark.first <= last && mark.last >= first) {
+    a = Math.min(a, mark.first);
+    b = Math.max(b, mark.last);
+  }
+  // Removing delimiters can put a neighboring _em_ inside a word.
+  const spans = marks.filter(s => s.first <= b && s.last >= a);
   const { start, end, parts, selected } = emphasisParts(raw, id, first, last, spans);
   if (!selected.length) return null;
   const full = selected.every(p => p.styled || !raw.slice(p.left, p.right).trim());
@@ -280,8 +292,10 @@ function emphasisLine(raw, id, first, last, begin, endOfGroup) {
     const tag = id === 'bold' ? 'strong' : 'em';
     const underscore = id === 'bold' ? '__' : '_';
     const html = ['<' + tag + '>', '</' + tag + '>'];
-    for (const [pair, nested] of [[inlineDelimiters[id]], [[underscore, underscore]], [html], [html, true]]) {
-      const result = renderEmphasis(raw, parts, pair, nested);
+    const variants = [[inlineDelimiters[id]], [[underscore, underscore]], [html], [html, true]];
+    if (text.includes('_')) variants.push([inlineDelimiters[id], false, true], [html, true, true]);
+    for (const [pair, nested, literal] of variants) {
+      const result = renderEmphasis(raw, parts, pair, nested, literal);
       const candidate = raw.slice(from, start) + result.insert + raw.slice(end, to);
       if (emphasisMap(inlineRoot(candidate), candidate, id) === expected)
         return { first: start, last: end, ...result };
