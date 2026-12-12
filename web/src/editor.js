@@ -781,7 +781,7 @@ function openRuleEdge(index, direction, rule) {
 }
 
 function editAt(position, selectionEnd = position, typing = false, paddedColumn) {
-  const pos = Math.max(0, Math.min(position, doc.text.length));
+  let pos = Math.max(0, Math.min(position, doc.text.length));
   const priorCell = active?.region?.cell ?? active?.markCell;
   // A click in a freshly rendered document only needs to attach an editing host.
   if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus)
@@ -814,6 +814,11 @@ function editAt(position, selectionEnd = position, typing = false, paddedColumn)
     let el = paper.children[index];
     let start = b.start;
     let end = b.end;
+    // A heading or quotation without a text node has one visible caret
+    // position, after the Markdown prefix and before any trailing newline.
+    const emptyPrefix = pos === selectionEnd && !typing && (b.type === 'heading_open' || b.type === 'blockquote_open')
+      ? /^( {0,3}(?:#{1,6}[ \t]*|(?:>[ \t]*)+))(?:\r\n?|\n)?$/.exec(doc.text.slice(start, end))?.[1] : null;
+    if (emptyPrefix) pos = selectionEnd = start + emptyPrefix.length;
     if (b.blank || !editorOptions.revealMarkupOnFocus) {
       // Before typing, Markdown still sees one list around an empty paragraph.
       if (pos === selectionEnd && ['ordered_list_open','bullet_list_open'].includes(b.type)
@@ -836,6 +841,7 @@ function editAt(position, selectionEnd = position, typing = false, paddedColumn)
         return;
       }
       activateRendered(start, end, el, pos, selectionEnd, index);
+      if (emptyPrefix?.endsWith('#')) active.pendingGap = ' ';
       return;
     }
     for (const paragraph of el.querySelectorAll('[data-edit-lines]')) {

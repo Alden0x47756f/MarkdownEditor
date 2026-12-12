@@ -87,7 +87,10 @@ md.inline.ruler.at('emphasis', (state, silent) => {
 // incomplete line editable (including empty shortcut pairs with no glyphs)
 // until it becomes unambiguous. Loads, exports and other lines parse normally.
 md.block.ruler.before('table', 'typing_prefix', (state, line, end, silent) => {
-  if (line !== state.env.typingLine || state.level !== 0) return false;
+  if (line !== state.env.typingLine) return false;
+  // A quote has already removed its '>' prefix here. A pending pair in
+  // that paragraph can otherwise start a fenced block or a rule.
+  if (state.level !== 0 && state.parentType !== 'blockquote') return false;
   const text = state.src.slice(state.bMarks[line], state.eMarks[line]);
   if (!/^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6}|\*(?:[ \t]*\*)+[ \t]*|-{3,}|_{3,}|\x60{3,}[^\x60]*|~{3,}.*|\[\]\(\)|<u><\/u>)$/.test(text)) return false;
   if (silent) return true;

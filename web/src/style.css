@@ -78,7 +78,9 @@ body { margin: 0; }
 :focus-visible { outline: 2px solid var(--link, Highlight); outline-offset: 3px; }
 #paper:focus, .block-input:focus, #source:focus { outline: none; }
 .block[contenteditable]:focus { outline: none; caret-color: var(--text); }
-.block[contenteditable] :is(p,h1,h2,h3,h4,h5,h6):empty { min-height: 1lh; }
+/* Empty headings and quotes still need a click target. An empty inline
+   element such as <u></u> also needs a line box for the first input event. */
+#paper :is(h1,h2,h3,h4,h5,h6,blockquote:empty), .block[contenteditable] p { min-height: 1lh; }
 .formula-input { display: block; width: 100%; resize: none; margin: .35em 0; padding: .3em .55em;
   border: 1px solid var(--border); border-radius: 3px; background: var(--code-bg); color: var(--text); font: .9em/1.5 var(--mono); }
 .manuscript eq { display: inline-block; }

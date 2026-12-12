@@ -11,6 +11,37 @@ export async function checkBlankLines(page, send, snapshot) {
   };
   for (const revealMarkupOnFocus of [false, true]) {
     await send({ type: 'preferences', editor: { revealMarkupOnFocus } });
+    for (const [prefix, selector] of [['# ', 'h1'], ['###### ', 'h6'], ['> ', 'blockquote']]) {
+      const text = '上文\r\n\r\n' + prefix + '\r\n\r\n下文';
+      await load(text);
+      const empty = page.locator('#paper ' + selector);
+      assert.ok(await empty.evaluate(e => e.offsetHeight + .5 >= parseFloat(getComputedStyle(e).lineHeight)),
+        'unfocused empty blocks must remain clickable');
+      await empty.click();
+      await page.keyboard.insertText('第一字');
+      assert.equal(await snapshot(), text.replace(prefix, prefix + '第一字'));
+      await send({ type: 'command', id: 'undo' });
+      assert.equal(await snapshot(), text);
+    }
+    await load('上文\n\n## ');
+    await page.locator('#paper p').first().click();
+    await key('Control+End');
+    await send({ type: 'command', id: 'underline' });
+    await page.keyboard.insertText('开头');
+    await send({ type: 'command', id: 'underline' });
+    await page.keyboard.insertText('后');
+    assert.equal(await snapshot(), '上文\n\n## <u>开头</u>后', 'an empty format in a heading accepts the first keystroke');
+    for (const [prefix, style, marker] of [['> ', 'strike', '~~'], ['> > ', 'bold', '**']]) {
+      const text = '上文\n\n' + prefix;
+      await load(text);
+      await page.locator('#paper blockquote').last().click();
+      await send({type: 'command', id: style});
+      assert.equal(await page.locator('#paper :is(hr,pre)').count(), 0, 'empty quote formatting stays editable');
+      await page.keyboard.insertText('字');
+      await send({type: 'command', id: style});
+      await page.keyboard.insertText('外');
+      assert.equal(await snapshot(), text + marker + '字' + marker + '外');
+    }
     const article = '# 标题\r\n\r\n中间\r\n\r\n**末段**\r\n\r\n\r\n';
     await load(article);
     await page.locator('#paper p').first().click();
