@@ -89,11 +89,17 @@ export function inlineRuns(root, raw) {
         if (width != null) {
           const body = source.slice(0, width);
           const positions = [first];
+            const cell = node.closest('td,th');
+            let flat = '';
           for (let i = 0; i < body.length;) {
-            i += body.startsWith('\r\n', i) ? 2 : 1;
+              // The table parser consumes the backslash before a pipe
+              // before CommonMark parses even literal code spans.
+              if (cell && body.startsWith('\\|', i)) i++;
+              if (body.startsWith('\r\n', i)) i++;
+              const c = body[i++];
+              flat += c === '\n' || c === '\r' ? ' ' : c;
             positions.push(first + i);
           }
-          const flat = body.replace(/\r\n|\r|\n/g, ' ');
           const padded = flat.startsWith(' ') && flat.endsWith(' ') && /[^ ]/.test(flat);
           const begin = padded ? 1 : 0;
           if (flat.slice(begin, padded ? -1 : undefined) === node.textContent) {

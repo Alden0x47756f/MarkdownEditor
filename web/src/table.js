@@ -110,12 +110,12 @@ export function tableSelection(range) {
   return { start: start?.table, end: end?.table, blocked: start?.complete === false || end?.complete === false };
 }
 
-function escapeCellCharacter(c) {
-  return c === '|' ? '\\|' : c === '\n' ? '<br>' : c === '\\' ? '&#92;' : c;
+function escapeCellCharacter(c, literal) {
+  return c === '|' ? '\\|' : c === '\n' ? '<br>' : c === '\\' && !literal ? '&#92;' : c;
 }
 
-export function encodeCellText(text) {
-  return text.replace(/\r\n?/g, '\n').replace(/[|\n\\]/g, escapeCellCharacter);
+export function encodeCellText(text, literal) {
+  return text.replace(/\r\n?/g, '\n').replace(/[|\n\\]/g, c => escapeCellCharacter(c, literal));
 }
 
 export function tableCellAt(model, paper, pos) {
@@ -138,6 +138,7 @@ export function tableCellAt(model, paper, pos) {
 export function cellRegion(model, cell, pos) {
   const field = fields(model, cell.parentElement)[cell.cellIndex];
   const hit = inlineAt(cell, field.raw, pos - field.start);
+  const literal = hit?.node.parentElement.closest('code');
   const start = field.start + (hit?.start ?? field.raw.length);
   let raw = hit ? field.raw.slice(hit.start, hit.end) : '';
   let points = hit ? hit.boundaries.map(n => n - hit.start) : [0];
@@ -158,7 +159,7 @@ export function cellRegion(model, cell, pos) {
       const encoded = [], added = [];
       let size = a;
       for (let i = 0; i < delta.insert.length; i++) {
-        const escaped = escapeCellCharacter(delta.insert[i]);
+        const escaped = escapeCellCharacter(delta.insert[i], literal);
         encoded.push(escaped); size += escaped.length; added.push(size);
       }
       raw = raw.slice(0, a) + encoded.join('') + raw.slice(b);

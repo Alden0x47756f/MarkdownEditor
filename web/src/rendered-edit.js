@@ -1,5 +1,6 @@
 import { inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
-import { expandEmptyMarks } from './inline-edit.js';
+import { expandEmptyMarks, markRanges } from './inline-edit.js';
+import { encodeCellText } from './table.js';
 import { normalize, rawIndex } from './model.js';
 import { joinCodeSelection } from './code-fence.js';
 
@@ -161,6 +162,19 @@ export class RenderedEdit {
   // Keep the formatting of the surviving parts, using the actual spelling
   // (including link destinations and HTML tags) from the original document.
   replacement(first, last, text) {
+    if (this.root.matches('td,th')) {
+      // In a revealed inline mark the escape itself is visible. Never
+      // split it off from its pipe and turn that pipe into a cell boundary.
+      const between = i => this.raw[i] === '|' && this.raw[i - 1] === '\\';
+      if (first === last && between(first)) { first--; last--; }
+      else {
+        if (between(first)) first--;
+        if (between(last)) last++;
+      }
+      const literal = text.includes('\\') && markRanges(this.raw).some(
+        s => s.tag === 'CODE' && s.inner <= first && last <= s.insideEnd);
+      text = encodeCellText(text, literal);
+    }
     if (this.drag && first === this.drag.left.position && last === this.drag.right.position)
       return joinedSelection(this.drag.left, this.drag.right, text, this.raw);
     if (!text && first < last && this.mark) {

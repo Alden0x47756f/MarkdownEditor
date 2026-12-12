@@ -17,7 +17,7 @@ import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
 import { plainHtml } from './html-export.js';
 import themes from './themes.json';
-import { cellRegion, cellSource, encodeCellText, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { cellRegion, cellSource, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
 import { TableGrid } from './table-grid.js';
 import { TableTools } from './table-tools.js';
 import './style.css';
@@ -387,7 +387,7 @@ function activateRendered(start, end, el, pos, selectionEnd, index, mark = null)
       return;
     }
     const eol = raw.slice(a, b).match(/\r\n|\r|\n/)?.[0] || raw.slice(b).match(/\r\n|\r|\n/)?.[0] || doc.eol;
-    const insert = active.markCell ? encodeCellText(text) : normalize(text).replace(/\n/g, eol);
+    const insert = normalize(text).replace(/\n/g, eol);
     const edit = rich.replacement(a, b, insert);
     replaceRendered(edit.first, edit.last, edit.insert, edit.caret, edit.caret, composition);
   }, el === paper);
@@ -2788,7 +2788,7 @@ bridge?.addEventListener('message', ({ data }) => {
         const draft = rich.composition.text;
         const suffix = ruleSeparatorAfter(rawIndex(rich.raw, rich.composition.end), draft);
         text = text.slice(0, start) + (draft && pendingGap || '') +
-          rich.snapshot(active.markCell ? encodeCellText(draft) : draft) + suffix + text.slice(end);
+          rich.snapshot(draft) + suffix + text.slice(end);
       }
       send('snapshot', { token: data.token, text });
       break;

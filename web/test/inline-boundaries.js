@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 export async function checkRunDeletion(page, send, snapshot) {
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  await checkCellEscapes(page, send, snapshot);
   for (const [prefix, suffix, selector] of [
     ['', '\r\n\r\n末尾', 'p'],
     ['- ', '\r\n- 末尾', '[data-list-part]'],
@@ -35,6 +36,35 @@ export async function checkRunDeletion(page, send, snapshot) {
     }
   }
   console.log('Passed deletion across styled text, images, formulas, breaks and emoji in paragraphs, lists and tables.');
+}
+
+async function checkCellEscapes(page, send, snapshot) {
+  for (const [mark, selector] of [['**', 'strong'], ['\x60', 'code']]) {
+    const original = '| 甲 | 乙 |\n| --- | --- |\n| 前 ' + mark + 'a\\|b' + mark + ' 后 | 末尾 |';
+    const cells = page.locator('#paper td');
+    for (const [key, offset, visible] of [
+      ['Delete', 1, 'ab'], ['Backspace', 3, 'ab'], ['x', 2, 'ax|b'], ['\\', 1, 'a\\|b'], ['|', 3, 'a||b']
+    ]) {
+      await send({ type: 'load', text: original });
+      const point = await cells.first().locator(selector).evaluate(el => {
+        const r = new Range();
+        r.setStart(el.firstChild, 1);
+        r.collapse(true);
+        const box = r.getBoundingClientRect();
+        return [box.x, box.y + box.height / 2];
+      });
+      await page.mouse.click(...point);
+      assert.equal(await page.evaluate(() => getSelection().focusOffset), mark.length + 1);
+      await page.locator('#paper .inline-mark-source').evaluate((el, pos) => {
+        getSelection().collapse(el.firstChild, pos);
+      }, mark.length + offset);
+      await page.keyboard.press(key);
+      await page.keyboard.press('Escape');
+      assert.deepEqual(await cells.allTextContents(), ['前 ' + visible + ' 后', '末尾'], mark + key);
+      await send({ type: 'command', id: 'undo' });
+      assert.equal(await snapshot(), original);
+    }
+  }
 }
 
 export async function checkFormatToggles(page, send, snapshot) {
