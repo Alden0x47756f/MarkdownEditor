@@ -1,0 +1,43 @@
+import assert from 'node:assert/strict';
+
+export async function checkLocalEditing(page, send, snapshot) {
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  const original = ['编辑第一段', '编辑第二段', '下一段', '![图片](<../插图/a%23 b.png>)', '~~~js\nconst a = 1;\n~~~',
+    ...Array.from({ length: 130 }, (_, i) => '第 ' + i + ' 段 **备注**')].join('\r\n\r\n');
+  await send({ type: 'load', text: original });
+  const nodes = await page.locator('#paper').evaluateHandle(root => [
+    root.querySelector('img'), root.querySelector('pre'), root.lastElementChild
+  ]);
+  const preserved = async action => assert.equal(await nodes.evaluate(list => list.every(el => el?.isConnected)), true, action);
+  await page.getByText('编辑第一段', { exact: true }).click();
+  await page.getByText('编辑第二段', { exact: true }).click();
+  await preserved('moving focus must not reload an unrelated image or code block');
+  await page.keyboard.press('End');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const text of ['pin', '拼', '拼音']) await cdp.send('Input.imeSetComposition',
+      { text, selectionStart: text.length, selectionEnd: text.length });
+    await cdp.send('Input.insertText', { text: '拼音' });
+  } finally { await cdp.detach(); }
+  await page.keyboard.insertText('，继续。');
+  await preserved('Chinese input and punctuation');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('新段');
+  await preserved('insert paragraph');
+  assert.equal(await snapshot(), original.replace('编辑第二段\r\n\r\n', '编辑第二段拼音，继续。\r\n\r\n新段\r\n'));
+  await page.locator('#paper pre').click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText('// 测试');
+  assert.ok((await snapshot()).includes('const a = 1;// 测试'));
+  await page.keyboard.press('Escape');
+  await nodes.dispose();
+  // Re-rendering a changed block preserves the destinations of reference links.
+  await send({ type: 'load', text: '标题\n\n[资料][a]\n\n[a]: old.md' });
+  await page.getByText('标题', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText('二');
+  await page.getByText('资料', { exact: true }).click();
+  assert.equal(await page.locator('#paper a').getAttribute('href'), 'old.md');
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
+  console.log('Passed unrelated DOM preservation through focus changes, IME, punctuation and paragraph insertion.');
+}

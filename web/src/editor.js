@@ -110,18 +110,61 @@ function changed() {
   outlineTimer = setTimeout(() => notifyOutline(layout(doc.text, context)), 350);
 }
 
-function section(block, index) {
+const sectionMarkup = new WeakMap();
+function section(block, index, html = block.html()) {
   const el = document.createElement('section');
   el.className = block.blank ? 'block blank-lines' : 'block';
   if (block.type === 'hr') el.classList.add('rule-block');
   el.dataset.index = index;
   el.dataset.sourceLine = block.line;
-  el.innerHTML = block.html();
+  el.innerHTML = html;
+  sectionMarkup.set(el, html);
   if (markdownOptions.codeNumbers) for (const body of el.querySelectorAll('.code-body')) numberCode(body, body.querySelector('code').textContent);
   return el;
 }
 
-function redraw(typingPosition) {
+// Reparse the document so reference links, numbering, headings and nested
+// structure stay accurate. Only replace the changed interval in the DOM.
+// Comparing the renderer's output (not the source bytes) accounts for changes
+// in other blocks such as a reference definition or a renamed heading.
+function updateSections(dirtyIndex) {
+  const blocks = model.blocks;
+  const html = blocks.map(block => block.html());
+  const old = Array.from(paper.children);
+  let first = 0, a = old.length, b = blocks.length;
+  const matches = (i, j) => {
+    const el = old[i], block = blocks[j];
+    if (i === dirtyIndex || el.classList.contains('blank-lines') !== !!block.blank) return false;
+    const cached = sectionMarkup.get(el);
+    if (cached === html[j]) return true;
+    // A top-level code block can move down one line while its highlighted
+    // contents, scroll position and diagram preview remain unchanged.
+    if (block.type === 'fence' && cached?.replace(/<pre data-fence="\d+"/,
+        '<pre data-fence="' + block.line + '"') === html[j]) {
+      el.querySelector('pre[data-fence]').dataset.fence = block.line;
+      sectionMarkup.set(el, html[j]);
+      return true;
+    }
+    return false;
+  };
+  while (first < a && first < b && matches(first, first)) first++;
+  while (a > first && b > first && matches(a - 1, b - 1)) { a--; b--; }
+  for (let i = first; i < a; i++) old[i].remove();
+  const fragment = document.createDocumentFragment();
+  for (let i = first; i < b; i++) fragment.append(section(blocks[i], i, html[i]));
+  paper.insertBefore(fragment, old[a] ?? null);
+  for (let i = b; i < blocks.length; i++) {
+    const el = old[a + i - b];
+    if (a !== b) el.dataset.index = i;
+    if (Number(el.dataset.sourceLine) !== blocks[i].line) el.dataset.sourceLine = blocks[i].line;
+  }
+  enhanceMarkdown(paper, false, true);
+}
+
+function redraw(typingPosition, localEdit = false) {
+  const incremental = localEdit && !readOnly && !sourceMode && !paper.hidden &&
+    active?.index >= 0 && paper.children.length === model.blocks.length;
+  const dirtyIndex = active?.index;
   if (composingField) {
     doc.endComposition();
     composingField = null;
@@ -142,7 +185,8 @@ function redraw(typingPosition) {
     return;
   }
   source.value = '';
-  paper.replaceChildren(...model.blocks.map(section));
+  if (incremental) return updateSections(dirtyIndex);
+  paper.replaceChildren(...model.blocks.map((block, i) => section(block, i)));
   enhanceMarkdown(paper);
 }
 
@@ -617,7 +661,7 @@ function editAt(position, selectionEnd = position, typing = false) {
   const pos = Math.max(0, Math.min(position, doc.text.length));
   // A click in a freshly rendered document only needs to attach an editing host.
   if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus)
-    redraw(typing && !editorOptions.revealMarkupOnFocus ? pos : undefined);
+    redraw(typing && !editorOptions.revealMarkupOnFocus ? pos : undefined, model.text !== doc.text);
   if (sourceMode) {
     setCaret(source, doc.text, pos, selectionEnd);
     return;
@@ -1023,7 +1067,7 @@ function revealInlineMark(target, point) {
   if (refresh) {
     // Revealing a mark replaces its rendered element. After restoring that
     // element, only the source offset still identifies the clicked glyph.
-    redraw();
+    restoreForClick();
     const index = model.blocks.findIndex(b => b.start <= position && position <= b.end);
     block = paper.children[index];
     if (!block) { editAt(position); return true; }
@@ -1133,6 +1177,12 @@ function editInlineObject(object) {
   return true;
 }
 
+function restoreForClick() {
+  if (!active?.rich?.composition && !composingField && !active?.ruleEdge &&
+      model.blocks[active?.index]?.type !== 'typing_prefix') releaseCaretHost();
+  if (active || model.text !== doc.text) redraw(undefined, true);
+}
+
 paper.addEventListener('click', e => {
   const target = e.target;
   const nestedRule = target.closest('hr[data-rule-line]');
@@ -1178,7 +1228,7 @@ paper.addEventListener('click', e => {
     const tableIndex = [...paper.querySelectorAll('table')].indexOf(cell.closest('table'));
     const rowIndex = cell.parentElement.rowIndex, column = cell.cellIndex;
     const shift = active && pos >= active.originalEnd ? active.end - active.originalEnd : 0;
-    redraw();
+    restoreForClick();
     const next = paper.querySelectorAll('table')[tableIndex]?.rows[rowIndex]?.cells[column];
     if (next) activateCell(next, pos + shift);
     return;
@@ -1221,7 +1271,11 @@ paper.addEventListener('click', e => {
     if (listItem && !target.closest('[data-list-part],pre[data-fence]')) {
       const point = listMarginPosition(listItem, e.clientX, e.clientY);
       if (point !== null) editAt(point);
-    } else editAt(readPosition(caret?.startContainer, caret?.startOffset) ?? block.start);
+    } else {
+      const pos = readPosition(caret?.startContainer, caret?.startOffset) ?? block.start;
+      if (!editorOptions.revealMarkupOnFocus) restoreForClick();
+      editAt(pos);
+    }
   } else if (active) {
     lastPosition = selectedPosition();
     redraw();
@@ -2054,7 +2108,7 @@ function releaseCaretHost() {
     rich?.dispose();
     const restored = section(model.blocks[index], index);
     paper.children[index].replaceWith(restored);
-    enhanceMarkdown(restored);
+    if (restored.querySelector('[data-chart],[data-tex]')) enhanceMarkdown(paper, false, true);
   }
   active = null;
 }
@@ -2477,7 +2531,7 @@ let htmlSections;
 async function prepareExport(token, baseUrl, htmlDestination) {
   const outline = htmlDestination && (context.segmented ? (htmlSections ??= htmlOutline(context)) : htmlOutline(context));
   const printed = layout(doc.text, outline ? { ...context, htmlOutline: outline } : context);
-  print.replaceChildren(...printed.blocks.map(section));
+  print.replaceChildren(...printed.blocks.map((block, i) => section(block, i)));
   if (htmlDestination) {
     document.body.classList.add('preparing-print');
     await enhanceMarkdown(print, true);

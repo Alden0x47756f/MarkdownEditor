@@ -1,4 +1,4 @@
-import { inlineAt, inlineHit, inlineSpan } from './inline-hit.js';
+import { inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
 import { expandEmptyMarks } from './inline-edit.js';
 import { normalize, rawIndex } from './model.js';
 
@@ -58,12 +58,30 @@ export class RenderedEdit {
     root.addEventListener('compositionstart', () => {
       this.capture();
       this.composition = { start: this.field.selectionStart, end: this.field.selectionEnd, text: '' };
+      // Chromium mutates the editable DOM while choosing an IME candidate.
+      // A small text paragraph can be restored locally, then committed by
+      // exactly the same path as ordinary typing, without reloading the page.
+      if (!wholeDocument && !this.mark && this.raw.length <= 16384 &&
+          root.matches('section.block:not(.blank-lines)') &&
+          !root.querySelector('img,eq,eqn,pre,table,li,details,textarea,[contenteditable="false"]')) {
+        this.composition.original = root.cloneNode(true);
+      }
     }, options);
     root.addEventListener('compositionupdate', e => { if (this.composition) this.composition.text = e.data; }, options);
     root.addEventListener('compositionend', e => {
       const pending = this.composition;
       this.composition = null;
-      if (pending) onEdit(pending.start, pending.end, (e.data ?? pending.text) || null, true);
+      if (!pending) return;
+      const text = e.data ?? pending.text;
+      if (pending.original) {
+        root.replaceChildren(...pending.original.childNodes);
+        resetInlineMap(root);
+        if (!text || text === this.field.value.slice(pending.start, pending.end)) {
+          this.positions(rawIndex(this.raw, text ? pending.end : pending.start), rawIndex(this.raw, pending.end));
+          return;
+        }
+      }
+      onEdit(pending.start, pending.end, text || null, !pending.original);
     }, options);
   }
 
@@ -220,7 +238,7 @@ export class RenderedEdit {
       }
       return false;
     }
-    if (!this.raw || /[^\p{L}\p{N}\p{M} ]/u.test(insert + this.raw.slice(start, end))) return false;
+    if (!this.raw || /[^\p{L}\p{N}\p{M} ，。！？；：、…（）“”‘’《》【】]/u.test(insert + this.raw.slice(start, end))) return false;
     const hit = inlineAt(this.root, this.raw, start);
     if (!hit || hit.start > start || hit.end < end || hit.node.parentElement.closest('a,code')) return false;
     const a = hit.boundaries.indexOf(start), b = hit.boundaries.indexOf(end);
@@ -228,7 +246,8 @@ export class RenderedEdit {
     // Changing whitespace or word boundaries next to a delimiter can change
     // whether Markdown recognizes emphasis or a new list/heading.
     const surrounding = this.raw.slice(Math.max(0, start - 2), start) + this.raw.slice(end, end + 2);
-    if (/[\p{P}\p{S}]/u.test(surrounding) || /https?:|www\./i.test(hit.node.data)) return false;
+    if (/[\p{P}\p{S}]/u.test(surrounding.replace(/[，。！？；：、…（）“”‘’《》【】]/g, '')) ||
+        /https?:|www\./i.test(hit.node.data)) return false;
     hit.node.replaceData(a, b - a, insert);
     this.raw = next;
     this.field.value = next;

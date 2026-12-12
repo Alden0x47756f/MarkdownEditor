@@ -86,8 +86,8 @@ function drawChart(node, night) {
 }
 
 let observer;
-export async function enhanceMarkdown(root, forPrint = false) {
-  const diagrams = [...root.querySelectorAll('[data-chart]')];
+export async function enhanceMarkdown(root, forPrint = false, incremental = false) {
+  const diagrams = [...root.querySelectorAll(incremental ? '[data-chart]:not(.complete)' : '[data-chart]')];
   if (!forPrint) {
     observer?.disconnect();
     if (diagrams.length) {
@@ -107,7 +107,7 @@ export async function enhanceMarkdown(root, forPrint = false) {
     // physics typesetter only for a document that actually requests it.
     await getMathEngine().then(() => {
       for (const node of formulas) {
-        if (!node.isConnected || !markdownOptions.physics) continue;
+        if (!node.isConnected || !markdownOptions.physics || (incremental && node.querySelector('mjx-container'))) continue;
         const result = window.MathJax.tex2svg(node.dataset.tex, { display: node.tagName === 'EQN' });
         node.replaceChildren(result);
       }

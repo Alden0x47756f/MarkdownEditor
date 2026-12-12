@@ -6,6 +6,7 @@ import { checkWriting } from './writing.js';
 import { checkTyping } from './typing.js';
 import { checkInlineBreaks, checkFormatToggles } from './inline-boundaries.js';
 import { checkComposition, checkModeSelection } from './composition.js';
+import { checkLocalEditing } from './local-editing.js';
 import { checkArrowNavigation } from './arrow-navigation.js';
 import { checkRenderedEditing } from './rendered-edit.js';
 import { checkLinkActivation } from './links.js';
@@ -69,6 +70,7 @@ try {
   await checkFormatToggles(page, send, snapshot);
   await checkComposition(page, send, snapshot);
   await checkModeSelection(page, send, snapshot);
+  await checkLocalEditing(page, send, snapshot);
   await checkListBreaks(page, send, snapshot);
   await checkArrowNavigation(page, send, snapshot);
   await checkSelectionDeletion(page, send, snapshot);
