@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { checkAttachmentEdits } from './attachment-edits.js';
 
 export async function checkRunDeletion(page, send, snapshot) {
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
   await checkCellEscapes(page, send, snapshot);
+  await checkAttachmentEdits(page, send, snapshot);
   for (const [prefix, suffix, selector] of [
     ['', '\r\n\r\n末尾', 'p'],
     ['- ', '\r\n- 末尾', '[data-list-part]'],

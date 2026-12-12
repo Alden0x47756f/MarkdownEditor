@@ -8,16 +8,11 @@ import { joinCodeSelection } from './code-fence.js';
 // joins runs from different list items, table cells or paragraphs.
 export function joinedSelection(left, right, text, raw) {
   let first = left.position, last = right.position, closing = '', opening = '';
+  let shared;
   for (let node = left.node?.parentElement; node && node !== left.root; node = node.parentElement) {
+    if (node.contains(right.node)) { shared = node; break; }
     const span = inlineSpan(left.root, left.raw, node);
     if (!span || span.inner === span.first) continue;
-    if (node.contains(right.node)) {
-      if (!text && first === left.base + span.inner && last === left.base + span.insideEnd) {
-        first = left.base + span.first;
-        last = left.base + span.last;
-      }
-      continue;
-    }
     if (first < left.base + span.inner || last < left.base + span.last) continue;
     if (first === left.base + span.inner) first = left.base + span.first;
     else closing += left.raw.slice(span.insideEnd, span.last);
@@ -27,6 +22,16 @@ export function joinedSelection(left, right, text, raw) {
     if (!span || last > right.base + span.insideEnd || first > right.base + span.first || span.inner === span.first) continue;
     if (last === right.base + span.insideEnd) last = right.base + span.last;
     else opening = right.raw.slice(span.first, span.inner) + opening;
+  }
+  // Only after both endpoints include their own markers can we tell if a
+  // common wrapper has become empty, e.g. the link in [a**b**](file.md).
+  for (let node = shared; !text && node && node !== left.root; node = node.parentElement) {
+    const span = inlineSpan(left.root, left.raw, node);
+    if (!span || span.inner === span.first) continue;
+    if (first === left.base + span.inner && last === left.base + span.insideEnd) {
+      first = left.base + span.first;
+      last = left.base + span.last;
+    }
   }
   // Close the surviving left run on its own line. Placing its delimiters
   // after a paragraph break exposes the markup instead.

@@ -1,5 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import setextHeading from 'markdown-it/lib/rules_block/lheading.mjs';
+import parseInlineImage from 'markdown-it/lib/rules_inline/image.mjs';
+import parseInlineLink from 'markdown-it/lib/rules_inline/link.mjs';
 import katex from 'katex';
 import texmath from 'markdown-it-texmath';
 import sub from 'markdown-it-sub';
@@ -445,6 +447,21 @@ function parseWindow(text, env, syntax) {
 // inline source when a command needs the original delimiter boundaries.
 export function inlineMarkup(text) {
   return md.renderInline(text);
+}
+
+// Find the end of an already rendered link or image in the author's source.
+// Use the same rules that rendered it, without emitting tokens or decoding
+// escapes first. A local editing host may not contain reference definitions.
+export function inlineLinkEnd(raw, start, image) {
+  const state = new md.inline.State(raw, md, {}, []);
+  state.pos = start;
+  if ((image ? parseInlineImage : parseInlineLink)(state, true)) return state.pos;
+  const label = md.helpers.parseLinkLabel(state, start + Number(image), false);
+  if (label < 0) return start;
+  const ref = label + 1;
+  if (raw[ref] !== '[') return ref;
+  const close = md.helpers.parseLinkLabel(state, ref, false);
+  return close < 0 ? ref : close + 1;
 }
 
 // Source ranges which can accept an inline style. Token maps exclude things

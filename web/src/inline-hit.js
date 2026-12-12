@@ -1,4 +1,5 @@
 import { lineOffsets } from './model.js';
+import { inlineLinkEnd } from './markdown.js';
 
 // Associate rendered text runs with their original inline Markdown. Positions
 // remain UTF-16 source offsets, even when one glyph came from an HTML entity.
@@ -26,21 +27,6 @@ export function decodeRun(raw) {
   return { text, offsets };
 }
 
-// Omit a link's hidden destination when matching the next visible text node.
-export function afterLink(text, cursor) {
-  if (text.startsWith('][', cursor)) {
-    const end = text.indexOf(']', cursor + 2);
-    if (end >= 0) return end + 1;
-  } else if (text.startsWith('](', cursor)) {
-    let depth = 1;
-    for (let i = cursor + 2; i < text.length; i++) {
-      if (text[i] === '(') depth++;
-      if (text[i] === ')' && --depth === 0) return i + 1;
-    }
-  }
-  return cursor;
-}
-
 const runCache = new WeakMap();
 export function resetInlineMap(root) { runCache.delete(root); }
 const delimiters = {
@@ -51,8 +37,16 @@ export function inlineRuns(root, raw) {
   if (cached?.raw === raw) return cached.entries;
   const { text, offsets } = decodeRun(raw);
   const found = [], atoms = [], spans = new WeakMap();
-  let lines;
+  let lines, linkSource;
   let cursor = 0;
+  function skipLink(first, image) {
+    // Retain UTF-16 offsets when flattening CRLF and quote continuations.
+    // An escaped parenthesis or a bracket in the alt text is still escaped.
+    linkSource ??= raw.replace(/\r(?=\n)/g, ' ').replace(/\r/g, '\n')
+      .replace(/\n(?:[ \t]*>[ \t]?)+/g, prefix => '\n' + ' '.repeat(prefix.length - 1));
+    const end = inlineLinkEnd(linkSource, offsets[first], image);
+    while (cursor < text.length && offsets[cursor] < end) cursor++;
+  }
   function visit(node) {
     if (node.nodeType === Node.ELEMENT_NODE) {
       if (node.matches('textarea,.katex,[role="checkbox"]')) return;
@@ -69,6 +63,14 @@ export function inlineRuns(root, raw) {
         while (cursor < text.length && offsets[cursor] < end) cursor++;
         return;
       }
+      // A quote's next paragraph or a wrapped list item can start with
+      // an image, including one inside emphasis. There is no text node
+      // to consume the hidden continuation prefix in front of the image.
+      if ((!cursor || text[cursor - 1] === '\n' || text[cursor] === '\n') &&
+          node.matches('p,h1,h2,h3,h4,h5,h6,a,img,strong,em,b,i,u,s,del,mark,sub,sup')) {
+        const prefix = /^(?:[ \t]*>[ \t]?|\n)*[ \t]*/.exec(text.slice(cursor))[0];
+        if (prefix && (node.matches('a,img') || node.querySelector('a,img'))) cursor += prefix.length;
+      }
       if (node.matches('h1,h2,h3,h4,h5,h6,p')) {
         cursor += /^(?:[ \t]*>[ \t]?)+/.exec(text.slice(cursor))?.[0].length || 0;
         if (node.tagName !== 'P') cursor += /^[ \t]*#{1,6}(?:[ \t]+|$)/.exec(text.slice(cursor))?.[0].length || 0;
@@ -78,6 +80,7 @@ export function inlineRuns(root, raw) {
       let marker = '', close = '';
       if (html) { cursor += html[0].length; close = '</' + node.tagName.toLowerCase() + '>'; }
       else if (node.matches('a') && text[cursor] === '[') { cursor++; close = ']'; }
+      else if (node.matches('a') && text.startsWith('<' + node.textContent + '>', cursor)) { cursor++; close = '>'; }
       else if (node.matches('code') && !node.closest('pre')) {
         marker = /^`+/.exec(text.slice(cursor))?.[0] || '';
       } else marker = delimiters[node.tagName]?.find(m => text.startsWith(m, cursor)) || '';
@@ -119,8 +122,7 @@ export function inlineRuns(root, raw) {
         // above may not have advanced. A hard break can also use two spaces.
         if (!html) cursor += /^(?:<br\s*\/?>|(?: {2,}|\\)\n)/i.exec(text.slice(cursor))?.[0].length || 0;
       } else if (node.matches('img')) {
-        const close = text.indexOf(']', cursor + 2);
-        if (!html && text.startsWith('![', cursor) && close >= 0) cursor = Math.max(close + 1, afterLink(text, close));
+        if (!html && raw.startsWith('![', offsets[first])) skipLink(first, true);
       } else if (node.matches('eq,eqn')) {
         const tex = node.dataset.tex;
         // Search the raw source, since TeX backslashes are not Markdown escapes.
@@ -144,12 +146,23 @@ export function inlineRuns(root, raw) {
         for (const child of node.childNodes) visit(child);
       }
       const insideEnd = cursor;
-      if (close === ']') cursor = Math.max(cursor + Number(text[cursor] === ']'), afterLink(text, cursor));
+      if (close === ']') skipLink(first, false);
       else if (close && text.slice(cursor, cursor + close.length).toLowerCase() === close) cursor += close.length;
-        const span = { first: offsets[first], inner: codeBounds?.[0] ?? offsets[inner],
-          insideEnd: codeBounds?.at(-1) ?? offsets[insideEnd], last: offsets[cursor], atom };
+      const span = { first: offsets[first], inner: codeBounds?.[0] ?? offsets[inner],
+        insideEnd: codeBounds?.at(-1) ?? offsets[insideEnd], last: offsets[cursor], atom };
       spans.set(node, span);
       if (atom && span.first < span.last && node.matches('br,img,eq')) atoms.push(span);
+      // Removing a linked or styled image that is the wrapper's only
+      // content should remove the empty wrapper and its destination too.
+      if (!atom && close && node.childNodes.length === 1) {
+        const child = spans.get(node.firstChild);
+        const image = child?.atom && node.querySelector('img');
+        if (image && child.first === span.inner && child.last === span.insideEnd) {
+          span.atom = true;
+          spans.set(image, span);
+          atoms.push(span);
+        }
+      }
       return;
     }
     if (!node.data || (node.data === '\n' && node.parentElement.matches('section,blockquote,ul,ol,li,div'))) return;

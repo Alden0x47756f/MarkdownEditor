@@ -1329,12 +1329,29 @@ function activateFormula(formula, start, end, index, caret = end, selected = car
 }
 
 function editInlineObject(object) {
-  if (editorOptions.revealMarkupOnFocus || object.closest('li,table,.metadata,.code-frame')) return false;
+  if (editorOptions.revealMarkupOnFocus || object.closest('.metadata,.code-frame')) return false;
+  const image = object.matches('img');
+  if (object.closest('li,table') && (!image || !object.closest('[data-list-part],tr[data-table-line]'))) return false;
   if (active?.formula === object) { active.input.focus(); return true; }
+  if (image && (active || model.text !== doc.text)) {
+    // Restore any live textarea before locating the image in its source.
+    const src = object.getAttribute('src');
+    const matches = () => [...paper.querySelectorAll('img')].filter(img => img.getAttribute('src') === src);
+    const index = matches().indexOf(object);
+    restoreForClick();
+    object = matches()[index];
+    if (!object) return true;
+  }
   const el = object.closest('section.block');
   const block = el && logicalBlock(el);
   if (!block) return false;
-  const raw = doc.text.slice(block.start, block.end);
+  const cell = object.closest('tr[data-table-line] > :is(td,th)');
+  const body = object.closest('[data-list-part]');
+  const part = body && model.lists.parts[Number(body.dataset.listPart)];
+  const field = cell && cellSource(model, cell);
+  const host = cell || body || el;
+  const base = field?.start ?? part?.start ?? block.start;
+  const raw = field?.raw ?? doc.text.slice(base, part?.end ?? block.end);
   if (object.tagName === 'EQN' && object.parentElement === el) {
     const body = displayMathBody(raw);
     if (body) {
@@ -1344,23 +1361,25 @@ function editInlineObject(object) {
       return true;
     }
   }
-  const span = inlineSpan(el, raw, object);
+  const span = inlineSpan(host, raw, object);
   if (!span?.atom || span.last <= span.first) return false;
-  const start = block.start + span.first, end = block.start + span.last;
+  const start = base + span.first, end = base + span.last;
   const index = Number(el.dataset.index);
-  const ordinal = [...el.querySelectorAll(object.tagName)].indexOf(object);
-  if (object.matches('img')) {
-    editAt(start, end);
-    if (active?.rich) {
-      const image = active.rich.root.querySelectorAll('img')[ordinal];
-      const range = document.createRange();
-      range.selectNode(image);
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
-      active.rich.remember(range);
-    }
+  if (image) {
+    // Even an image-only item needs a real selection. An empty textarea
+    // would direct Delete to the next list item or an unrelated text run.
+    activateRendered(base, base + raw.length, host, start, end, index);
+    active.listPart = part;
+    active.markCell = cell;
+    if (cell || part) host.setAttribute('aria-label', cell ? '编辑单元格' : '编辑列表项');
+    const range = document.createRange();
+    range.selectNode(object);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    active.rich.remember(range);
     return true;
   }
+  const ordinal = [...el.querySelectorAll(object.tagName)].indexOf(object);
   const tex = object.dataset.tex;
   const original = doc.text.slice(start, end);
   const offset = tex && normalize(original).indexOf(tex);
