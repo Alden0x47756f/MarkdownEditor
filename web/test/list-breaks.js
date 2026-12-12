@@ -111,6 +111,29 @@ export async function checkListJoining(page, send, snapshot) {
     await press('Home', 'ArrowRight', key, 'Backspace');
     assert.equal(await snapshot(), original);
   }
+  for (const [original, result, row = 0] of [
+    ['- 甲\n- 乙\n- 丙', '- 甲乙\n- 丙'],
+    ['3. 甲\r\n4. 乙\r\n5. 丙', '3. 甲乙\r\n4. 丙'],
+    ['1. 甲\n1. 乙\n1. 丙', '1. 甲乙\n1. 丙'],
+    ['> - 甲\n> - **乙**', '> - 甲**乙**'],
+    ['1. 主\n   1. 甲\n   2. 乙\n2. 丙', '1. 主\n   1. 甲乙\n2. 丙', 1],
+    ['- 甲\n\n- 乙', '- 甲\n- 乙'],
+    ['- [ ] 甲\n- [ ] 乙', '- [ ] 甲乙'],
+    ['- [x] 甲\n- [ ] 乙', null],
+    ['- 甲\n  - 子项\n- 乙', null],
+    ['- 甲\n\n正文', null],
+  ]) {
+    await load(original);
+    await rows.nth(row).click();
+    await press('End', 'Delete');
+    assert.equal(await snapshot(), result ?? original, original);
+    if (result) {
+      await page.keyboard.insertText('续');
+      assert.equal(await snapshot(), result.replace('甲', '甲续'));
+      await undo(); await undo();
+      assert.equal(await snapshot(), original);
+    }
+  }
   await load('- 前 **粗** 后\n- 第二项');
   await rows.first().click({ position: { x: 3, y: 6 } });
   await press('End');

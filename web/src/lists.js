@@ -252,6 +252,34 @@ export function joinListContinuation(model, item, caret, forward) {
   return { start, end, insert: '', caret: start };
 }
 
+// Delete at the last character joins the next sibling. A blank separator
+// takes one keystroke of its own. Preserve nested blocks and task state.
+export function joinListSibling(model, item, caret) {
+  const { text, offsets } = model;
+  const siblings = item.list.members;
+  const index = siblings.indexOf(item);
+  const next = siblings[index + 1];
+  if (!next || item.parts.at(-1)?.end !== caret || next.parts[0]?.start !== next.bodyStart) return null;
+  const line = offsets.findLastIndex(at => at <= caret);
+  if (rowEnd(text, offsets, line + 1) !== caret) return null;
+  if (next.line > line + 1) {
+    const start = offsets[line + 1], end = offsets[line + 2];
+    return text.slice(start, end).trimEnd() === item.quote.trimEnd() ? { start, end, insert: '', caret } : null;
+  }
+  if (next.line !== line + 1 || next.task?.toLowerCase() !== item.task?.toLowerCase()) return null;
+  const gap = caret === item.bodyStart && !/[ \t]/.test(text[caret - 1]) ? ' ' : '';
+  const edits = [{ start: caret, end: next.bodyStart, insert: gap }];
+  // Renumber only a sequential run. Lists with repeated 1. markers or
+  // manually chosen numbers keep those markers verbatim.
+  if (/^\d/.test(next.symbol) && Number.parseInt(next.symbol, 10) === next.ordinal) {
+    for (const sibling of siblings.slice(index + 2)) {
+      if (Number.parseInt(sibling.symbol, 10) !== sibling.ordinal) break;
+      edits.push({ start: sibling.marker, end: sibling.marker + sibling.symbol.length - 1, insert: String(sibling.ordinal - 1) });
+    }
+  }
+  return batch(text, edits, next.bodyStart);
+}
+
 export function listEnter(model, part, start, end, eol, mode = 'item', pair = {}, options = {}) {
   const { text, offsets } = model;
   const { closing = '', opening = '' } = pair;
