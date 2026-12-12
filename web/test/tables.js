@@ -67,6 +67,7 @@ export async function checkTables(page, send, snapshot) {
   await checkTableArrows(page, send, snapshot);
   await checkCellBoundaries(page, send, snapshot);
   await checkOpenEdges(page, send, snapshot);
+  await checkTableContainers(page, send, snapshot);
   await checkTableTools(page, send, snapshot);
   console.log('Passed sized tables, rich cell editing and navigation, escaped pipes, padded rows, mixed EOL, undo/redo, source and reopen.');
 }
@@ -127,6 +128,65 @@ export async function checkOpenEdges(page, send, snapshot) {
     await send({ type: 'load', text: cleared });
     assert.deepEqual(await page.locator('#paper td').allTextContents(), ['', '末列']);
   }
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
+}
+
+export async function checkTableContainers(page, send, snapshot) {
+  const load = text => send({ type: 'load', text });
+  const command = id => send({ type: 'command', id });
+  const input = page.locator('#paper textarea[aria-label="编辑单元格"]');
+  const cells = page.locator('#paper th, #paper td');
+  for (const [raw, first, last = '乙', path = '丁'] of [
+    ['1. 甲 | 乙\r\n--- | ---\n丙 | 丁', '1. 甲'],
+    ['> 甲 | 乙\n--- | ---\n丙 | 丁', '> 甲'],
+    ['> - 甲 | 乙\n> --- | ---\n> 丙 | 丁', '- 甲'],
+    ['- > 1. 甲 | 乙\n  > --- | ---\n  > 丙 | 丁', '1. 甲'],
+    ['- | 甲 | 乙 |\n  | --- | --- |\n  | 丙 | 丁 |', '甲'],
+    ['甲|D:\\\n---|---\n丙|C:\\目录\\', '甲', 'D:\\', 'C:\\目录\\']
+  ]) {
+    await load(raw);
+    await cells.first().click();
+    assert.equal(await input.inputValue(), first);
+    await page.keyboard.press('Alt+ArrowRight');
+    await page.keyboard.press('Escape');
+    const moved = await snapshot();
+    await command('undo');
+    assert.equal(await snapshot(), raw);
+    await load(moved);
+    assert.deepEqual(await cells.allTextContents(), [last, first, path, '丙']);
+    assert.equal(await page.locator('#paper li table').count(), Number(raw.startsWith('- ')));
+    assert.equal(await page.locator('#paper blockquote table').count(), Number(raw.includes('\n>') || raw.startsWith('- >')));
+  }
+  const header = '1. 甲 | 乙\n--- | ---\n丙 | 丁';
+  await load(header);
+  await cells.first().click();
+  await page.keyboard.press('Alt+ArrowDown');
+  await load(await snapshot());
+  assert.deepEqual(await cells.allTextContents(), ['丙', '丁', '1. 甲', '乙']);
+  const raw = '> 甲 | 乙\r\n> --- | ---\n> 丙 | 丁\n> 戊 | 己';
+  for (const value of ['- 计划', '1. 待办', '> 引用', '# 标题', '~~~', '3.5 kg']) {
+    await load(raw);
+    await cells.nth(2).click();
+    await input.evaluate(el => el.select());
+    await page.keyboard.insertText(value);
+    await page.keyboard.insertText('追加');
+    await page.keyboard.press('Escape');
+    const result = raw.replace('丙', (value === '3.5 kg' ? '' : '| ') + value + '追加');
+    assert.equal(await snapshot(), result);
+    await load(result);
+    assert.deepEqual(await cells.allTextContents(), ['甲', '乙', value + '追加', '丁', '戊', '己']);
+  }
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  const marked = raw.replace('丙', '**丙**');
+  await load(marked);
+  await cells.nth(2).locator('strong').click();
+  await cells.nth(2).locator('.inline-mark-source').evaluate(el => getSelection().selectAllChildren(el));
+  await page.keyboard.insertText('1. 事项');
+  await page.keyboard.insertText('追記');
+  assert.equal(await snapshot(), raw.replace('丙', '| 1. 事项追記'));
+  await command('undo');
+  await command('undo');
+  assert.equal(await snapshot(), marked);
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
 }
 

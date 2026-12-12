@@ -1,7 +1,30 @@
-const container = /^(?:[ \t]*(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))*[ \t]*/;
+import blockNames from 'markdown-it/lib/common/html_blocks.mjs';
+import { markdownOptions } from './markdown-options.js';
 
-export function parseTableRow(line) {
-  const prefix = line.match(container)[0];
+const quote = /^[ \t]*>[ \t]?/;
+const list = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/;
+const blockTags = new Set([...blockNames, 'script', 'pre', 'style', 'textarea']);
+
+// An unbounded body row can become a heading, list, quote, fence or code
+// block on the next parse. Add a pipe only when the first field needs it.
+export function needsTablePipe(value, header = false) {
+  if (/^(?: {4}| {0,3}\t)/.test(value)) return true;
+  if (header) return false;
+  const start = value.trimStart();
+  if (/^(?:>|(?:#{1,6}|[-+*]|\d{1,9}[.)])(?:[ \t]|$)|~{3,}|\x60{3,}|<[!?])/.test(start)) return true;
+  if (!markdownOptions.strict && /^#{1,6}[^#\s]/.test(start)) return true;
+  const tag = /^<\/?([a-z0-9]+)(?=\s|\/?>|$)/i.exec(start);
+  return !!tag && blockTags.has(tag[1].toLowerCase());
+}
+
+export function parseTableRow(line, containers = [], header = false) {
+  let pos = 0;
+  for (const kind of containers) {
+    if (kind === 'LI' && !header) continue;
+    const marker = kind === 'LI' ? list : quote;
+    pos += marker.exec(line.slice(pos))?.[0].length ?? 0;
+  }
+  const prefix = line.slice(0, pos) + /^[ \t]*/.exec(line.slice(pos))[0];
   const body = line.slice(prefix.length);
   const last = body.trimEnd().length;
   const bars = [];
@@ -27,12 +50,12 @@ function displayWidth(text) {
 }
 
 export class TableGrid {
-  constructor(raw, width, defaultEol) {
+  constructor(raw, width, defaultEol, containers) {
     this.width = width;
     const physical = [];
     for (const match of raw.matchAll(/([^\r\n]*)(\r\n|\r|\n|$)/g)) {
       if (!match[0]) continue;
-      physical.push({ ...parseTableRow(match[1]), eol: match[2] });
+      physical.push({ ...parseTableRow(match[1], containers, physical.length === 0), eol: match[2] });
     }
     this.lastEol = physical.at(-1).eol;
     this.newline = physical[0].eol || defaultEol;
@@ -144,7 +167,12 @@ export class TableGrid {
     const raw = physical.map((line, i) => {
       // A list marker belongs to the first physical line, including after a header move.
       const prefix = i === 0 ? this.firstPrefix : line.prefix === this.firstPrefix ? this.continuation : line.prefix;
-      const text = line.body ?? '|' + line.cells.join('|') + '|';
+      // A moved header may no longer have table precedence. A path ending
+      // in a backslash must not escape a newly appended column separator.
+      let text = line.body;
+      if (text === null || (i > 1 && line === this.originalHeader && needsTablePipe(text))) {
+        text = '|' + line.cells.map(value => value.endsWith('\\') ? value + ' ' : value).join('|') + '|';
+      }
       return prefix + text + (i === physical.length - 1 ? this.lastEol : line.eol || this.newline);
     }).join('');
     return { raw, row: Math.min(r, this.rows.length - 1), col: Math.min(c, this.width - 1) };

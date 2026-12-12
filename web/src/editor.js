@@ -17,7 +17,7 @@ import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
 import { plainHtml } from './html-export.js';
 import themes from './themes.json';
-import { cellRegion, cellSource, emptyCellFrame, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { cellRegion, cellSource, editedCellFrame, hitTable, tableCellAt, tableContainers, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
 import { TableGrid } from './table-grid.js';
 import { TableTools } from './table-tools.js';
 import './style.css';
@@ -238,7 +238,7 @@ function syncInput(event, retainLineEndings = false) {
     const [line, after] = logicalLine(doc.text, range.start);
     const span = expandEmptyMarks(doc.text.slice(line, after), range.start - line, range.end - line);
     if (line + span.first < range.start) {
-      const frame = emptyCellFrame(model, active.region.cell, line + span.first, line + span.last, active.end - active.originalEnd);
+      const frame = editedCellFrame(model, active.region.cell, line + span.first, line + span.last, active.end - active.originalEnd);
       doc.replace(line + span.first, line + span.last, frame ? frame.prefix + frame.suffix : '');
       editAt(line + span.first + (frame?.prefix.length ?? 0));
       changed();
@@ -417,10 +417,13 @@ function ruleSeparatorAfter(last, insert) {
 
 function replaceRendered(first, last, insert, caret, selectionEnd = caret, forceRender = false) {
   const { start, end, rich, pendingGap = '' } = active;
-  if (active.markCell && !insert.trim()) {
-    const frame = emptyCellFrame(model, active.markCell, start + first, start + last, end - active.originalEnd);
+  if (active.markCell) {
+    const value = doc.text.slice(start, start + first) + insert + doc.text.slice(start + last, end);
+    const frame = editedCellFrame(model, active.markCell, start, end, end - active.originalEnd, value);
     if (frame) {
-      insert = frame.prefix + insert + frame.suffix;
+      first = 0;
+      last = end - start;
+      insert = frame.prefix + value + frame.suffix;
       caret += frame.prefix.length;
       selectionEnd += frame.prefix.length;
       forceRender = true;
@@ -568,7 +571,7 @@ function tableAction(action, cell, dimensions) {
     send('resizeTable', { token: resizeSerial, rows: table.rows.length, columns: width });
     return;
   }
-  const change = new TableGrid(before, width, doc.eol).apply(action, row, col, dimensions);
+  const change = new TableGrid(before, width, doc.eol, tableContainers(model, table)).apply(action, row, col, dimensions);
   if (!change || before === change.raw) return;
   if (readOnly) {
     send('editPageTable', { taskPage, start, before, after: change.raw });

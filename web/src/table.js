@@ -1,19 +1,33 @@
 import { graphemes, inlineAt, inlineHit } from './inline-hit.js';
 import { replacement } from './model.js';
-import { parseTableRow } from './table-grid.js';
+import { needsTablePipe, parseTableRow } from './table-grid.js';
 
 export function tableMarkdown(columns, rows) {
   const line = text => '| ' + Array(columns).fill(text).join(' | ') + ' |';
   return [line(''), line('---'), ...Array(rows - 1).fill(line(''))].join('\n');
 }
 
+// Only strip markers that actually contain the table. "1. text" and
+// "> text" can also be literal first header cells without an outer pipe.
+export function tableContainers(model, table) {
+  const first = Number(table.rows[0].dataset.tableLine);
+  const containers = [];
+  for (let node = table.parentElement; node; node = node.parentElement) {
+    if (node.tagName === 'BLOCKQUOTE' ||
+        (node.tagName === 'LI' && model.lists.items[node.dataset.listItem]?.line === first)) {
+      containers.unshift(node.tagName);
+    }
+  }
+  return containers;
+}
+
 // markdown-it exposes physical row numbers. Locate individual fields without
 // rewriting the row, including its quote/list prefix, alignment or whitespace.
-function fields(model, row) {
-  const n = Number(row.dataset.tableLine);
+function fields(model, row, n = Number(row.dataset.tableLine)) {
   const base = model.offsets[n];
   const line = model.text.slice(base, model.offsets[n + 1] ?? model.text.length).replace(/[\r\n]+$/, '');
-  const parsed = parseTableRow(line);
+  const table = row.closest('table');
+  const parsed = parseTableRow(line, tableContainers(model, table), n === Number(table.rows[0].dataset.tableLine));
   let start = parsed.prefix.length + Number(parsed.leading);
   const bounds = [];
   for (const value of parsed.cells) {
@@ -46,12 +60,20 @@ export function cellSource(model, cell) {
   return fields(model, cell.parentElement)[cell.cellIndex];
 }
 
-export function emptyCellFrame(model, cell, first, last, delta) {
-  if (!cell) return null;
+function cellFrame(field, value, header) {
+  const empty = !value.trim();
+  const prefix = field.openLeft && (empty || needsTablePipe(value, header)) ? '| ' : '';
+  const suffix = field.openRight && empty ? ' |' : '';
+  return prefix || suffix ? { prefix, suffix } : null;
+}
+
+export function editedCellFrame(model, cell, first, last, delta, value = '') {
+  // Avoid splitting a wide table row on ordinary inline keystrokes.
+  const header = cell?.tagName === 'TH';
+  if (!cell || (value.trim() && !needsTablePipe(value, header))) return null;
   const field = cellSource(model, cell);
-  if (!field || first !== field.start || last !== field.start + field.raw.length + delta ||
-      !(field.openLeft || field.openRight)) return null;
-  return { prefix: field.openLeft ? '| ' : '', suffix: field.openRight ? ' |' : '' };
+  if (!field || first !== field.start || last !== field.start + field.raw.length + delta) return null;
+  return cellFrame(field, value, header);
 }
 
 // A DOM selection has no glyph for the pipes or the alignment row. Only a
@@ -141,7 +163,7 @@ export function tableCellAt(model, paper, pos) {
   if (!row) return null;
   // The alignment row has no visual row. Undo or a source-mode caret on
   // that line belongs to the corresponding header cell.
-  const spans = fields(model, { dataset: { tableLine: lo }, cells: row.cells });
+  const spans = fields(model, row, lo);
   const index = spans.findIndex((p, i) => pos <= p.start + p.raw.length ||
     (i + 1 < spans.length && pos < spans[i + 1].start));
   return row.cells[Math.min(row.cells.length - 1, index < 0 ? row.cells.length - 1 : index)];
@@ -153,7 +175,7 @@ export function cellRegion(model, cell, pos) {
   const literal = hit?.node.parentElement.closest('code');
   const start = field.start + (hit?.start ?? field.raw.length);
   let raw = hit ? field.raw.slice(hit.start, hit.end) : '';
-  const entire = start === field.start && raw === field.raw;
+  const rest = field.raw.slice(start - field.start + raw.length);
   let points = hit ? hit.boundaries.map(n => n - hit.start) : [0];
   const slot = document.createElement('span');
   slot.className = 'cell-edit';
@@ -177,9 +199,10 @@ export function cellRegion(model, cell, pos) {
       }
       raw = raw.slice(0, a) + encoded.join('') + raw.slice(b);
       points = [...points.slice(0, delta.start + 1), ...added, ...points.slice(delta.end + 1).map(n => n + size - b)];
-      if (entire && !raw.trim() && (field.openLeft || field.openRight)) {
-        if (field.openLeft) field.prefix = '| ';
-        if (field.openRight) field.suffix = ' |';
+      if (start === field.start && (field.openLeft || field.openRight)) {
+        const frame = cellFrame(field, raw.slice(points[0]) + rest, cell.tagName === 'TH');
+        if (frame?.prefix) { field.prefix = frame.prefix; field.openLeft = false; }
+        if (frame?.suffix) { field.suffix = frame.suffix; field.openRight = false; }
       }
       if (field.prefix || field.suffix) {
         raw = field.prefix + raw + field.suffix;
