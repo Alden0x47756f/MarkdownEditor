@@ -1,4 +1,4 @@
-import { contentEnd, normalize } from './model.js';
+import { contentEnd, normalize, replacement } from './model.js';
 
 const ending = /\r\n$|[\r\n]$/;
 const closeLine = /^ {0,3}(\x60+|~+)[ \t]*$/;
@@ -40,7 +40,7 @@ export function joinCodeSelection(left, right, edit, raw) {
     if (index < fence.value.length) {
       const before = insert.at(-1) || raw[first - 1];
       if (before && !ending.test(before)) insert += fence.indented ? eol + eol : eol;
-      insert += fence.rewrite(fence.value.slice(index), eol).replace(ending, '');
+      insert += fence.rewrite(fence.value.slice(index), eol, 0).replace(ending, '');
     }
   }
   return { first, last, insert, caret };
@@ -107,21 +107,28 @@ export class CodeFence {
     return this.value.length;
   }
 
-  rewrite(value, defaultEol) {
+  rewrite(value, defaultEol, caret) {
     const old = this.rows;
     const lines = value ? value.split('\n') : [];
-    let first = 0;
-    let prev = old.length;
-    let next = lines.length;
-    while (first < prev && first < next && old[first].code === lines[first]) first++;
-    while (prev > first && next > first && old[prev - 1].code === lines[next - 1]) { prev--; next--; }
+    // Diff the actual edit, not whole line strings. Equal blank rows can have
+    // different terminators, and a joined line inherits the last row's ending.
+    const edit = replacement(this.value, value, caret);
+    const breaks = text => text.match(/\n/g)?.length ?? 0;
+    const first = breaks(this.value.slice(0, edit.start));
+    const prev = Math.min(old.length, first + breaks(this.value.slice(edit.start, edit.end)) + 1);
+    const next = Math.min(lines.length, first + breaks(edit.insert) + 1);
     const eol = this.header.eol || old.find(row => row.eol)?.eol || defaultEol;
+    const tail = old[prev - 1];
+    const atLineStart = !edit.start || this.value[edit.start - 1] === '\n';
     const added = lines.slice(first, next).map((code, i) => {
-      const original = first + i < prev ? old[first + i] : null;
+      const last = first + i + 1 === next;
+      const original = last && (i > 0 || atLineStart) ? tail
+        : first + i < prev ? old[first + i] : null;
       const preserve = original && code.startsWith(original.virtual);
       const prefix = preserve ? original.prefix : this.continuation;
       const virtual = preserve ? original.virtual : '';
-      return { prefix, code, virtual, text: prefix + code.slice(virtual.length), eol: original?.eol || eol };
+      return { prefix, code, virtual, text: prefix + code.slice(virtual.length),
+        eol: (!last && original?.eol) || tail?.eol || eol };
     });
     const noFinalEol = !this.footer && !this.endsWithEol;
     this.rows = [...old.slice(0, first), ...added, ...old.slice(prev)];
@@ -129,6 +136,11 @@ export class CodeFence {
       if (!this.indented) this.header.eol ||= eol;
       for (const row of this.rows.slice(0, -1)) row.eol ||= eol;
       if (noFinalEol) this.rows.at(-1).eol = '';
+      let prior = this.header;
+      for (const row of this.rows) {
+        if (prior.eol === '\r' && !row.text && row.eol === '\n') prior.eol = '\r\n';
+        prior = row;
+      }
     }
     const width = this.indented ? 0 : fenceWidth(value, this.marker, this.width);
     if (width > this.width) {

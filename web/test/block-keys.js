@@ -5,6 +5,27 @@ export async function checkBlockKeys(page, send, snapshot) {
   const press = key => page.keyboard.press(key);
   const type = value => page.keyboard.insertText(value);
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const [before, position, key, after] of [
+    ['A\r\n\n\r\nB', 2, 'Delete', 'A\r\n\r\nB'],
+    ['A\r\n\n\r\nB', 2, 'Backspace', 'A\n\r\nB'],
+    ['A\rB\nC', 2, 'Delete', 'A\r\n\nC'],
+    ['aaa\r\nbbb\nccc\rddd', 1, 'Enter', 'a\r\naa\r\nbbb\nccc\rddd'],
+    ['aaa\r\nbbb\nccc\rddd', 7, 'Delete', 'aaa\r\nbbbccc\rddd']
+  ]) {
+    const code = body => '~~~js\n' + body + '\n~~~';
+    await load(code(before));
+    await page.locator('#paper pre code').click();
+    const input = page.locator('#paper textarea:visible');
+    await input.evaluate((field, n) => field.setSelectionRange(n, n), position);
+    await press(key);
+    assert.equal(await snapshot(), code(after));
+    const visible = await input.inputValue();
+    await send({ type: 'command', id: 'undo' });
+    assert.equal(await snapshot(), code(before));
+    await send({ type: 'command', id: 'redo' });
+    assert.equal(await snapshot(), code(after));
+    assert.equal(await input.inputValue(), visible);
+  }
   for (const [list, tail, eol] of [
     ['- 甲\n- 末项', '', '\n'],
     ['1. 父项\r\n   - 末项', '\r\n\r\n后文', '\r\n'],
