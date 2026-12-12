@@ -71,10 +71,40 @@ export async function checkSelectionDeletion(page, send, snapshot) {
   assert.equal(await snapshot(), '前文  后文');
   console.log('Passed forward/reverse list selections, cross-block cut and deletion, formatting boundaries, caret and undo.');
   await checkLocalDrag(page, send, snapshot, point, drag);
+  await checkDragFromCaret(page, send, snapshot, point, drag);
   await checkCodeEdges(page, send, snapshot, point, drag);
   await checkSelectionReplacement(page, send, snapshot, point, drag);
   await checkTableSelectionDeletion(page, send, snapshot, point, drag);
   await page.setViewportSize({width: 1100, height: 800});
+}
+
+async function checkDragFromCaret(page, send, snapshot, point, drag) {
+  for (const [text, result] of [
+    ['abcdef\n\nghijkl', 'abjkl'],
+    ['## abcdef\n\n## ghijkl', '## abjkl'],
+    ['- abcdef\n- ghijkl', '- abjkl'],
+    ['~~~js\nabcdef\n~~~\n\nghijkl', '~~~js\nab\n~~~\njkl'],
+    ['| 名 |\n| --- |\n| abcdef |\n| ghijkl |', '| 名 |\n| --- |\n| abcdef |\n| ghijkl |']
+  ]) {
+    for (const backwards of [false, true]) {
+      await send({ type: 'load', text });
+      const a = await point('abcdef', 2), b = await point('ghijkl', 3);
+      await page.mouse.click(...await point(backwards ? 'ghijkl' : 'abcdef', 1));
+      await drag(backwards ? b : a, backwards ? a : b);
+      const selected = await page.evaluate(() => getSelection().toString());
+      assert.match(selected, /cdef[\s\S]*ghi/, 'drag out of active editor in ' + text);
+      await page.keyboard.press('Backspace');
+      assert.equal(await snapshot(), result);
+    }
+  }
+  for (const separator of [' ', '\n\n']) {
+    const text = '**abcdef**' + separator + 'ghijkl';
+    await send({ type: 'load', text });
+    await page.mouse.click(...await point('abcdef', 1));
+    await drag(await point('abcdef', 2), await point('ghijkl', 3));
+    await page.keyboard.press('Backspace');
+    assert.equal(await snapshot(), '**ab**jkl');
+  }
 }
 
 async function checkCodeEdges(page, send, snapshot, point, drag) {

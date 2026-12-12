@@ -1072,22 +1072,83 @@ window.addEventListener('keyup', syncLinkCursor, true);
 paper.addEventListener('pointerover', syncLinkCursor);
 window.addEventListener('blur', () => paper.classList.remove('ctrl-links'));
 
-let linkPress, handedOffSelection;
+let linkPress, handedOffSelection, localDrag;
 paper.addEventListener('mousedown', e => {
   handedOffSelection = false;
   linkPress = e.button === 0 && e.target.closest('a[href]') ? { x: e.clientX, y: e.clientY } : null;
   if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
+  const host = active?.rich?.root ?? active?.input;
+  localDrag = e.button === 0 && !e.ctrlKey && !e.shiftKey && !e.defaultPrevented &&
+    !editorOptions.revealMarkupOnFocus && !active?.rich?.composition && !composingField &&
+    host && host !== paper && host.contains(e.target)
+    ? { host, x: e.pageX, y: e.pageY } : null;
 });
+
+// Chromium confines a drag to the focused textarea/contenteditable. Once
+// the pointer crosses into a different run, restore the rendered text and
+// continue the same gesture as a document range (including reverse drags).
+function restoredTextPoint(position) {
+  const block = model.blocks.findIndex(b => b.start <= position && position <= b.end);
+  if (block < 0) return null;
+  const cell = tableCellAt(model, paper, position);
+  const field = cell && cellSource(model, cell);
+  const part = !cell && listRowAt(model, position);
+  const body = part && paper.children[block].querySelector('[data-list-part="' + part.id + '"]');
+  const root = cell || body || paper.children[block];
+  const start = field?.start ?? part?.start ?? model.blocks[block].start;
+  const raw = field?.raw ?? model.text.slice(start, part?.end ?? model.blocks[block].end);
+  const hit = inlineAt(root, raw, position - start);
+  if (!hit) return null;
+  const index = hit.boundaries.findIndex(value => value >= position - start);
+  return [hit.node, index < 0 ? hit.node.length : index];
+}
+
+function extendLocalDrag(event) {
+  if (!localDrag) return;
+  const selection = getSelection();
+  if (!localDrag.anchor) {
+    if (!localDrag.host.isConnected || localDrag.host.contains(event.target) ||
+        !paper.contains(event.target) || event.target === paper) return;
+    const { anchorNode, anchorOffset } = selection;
+    const useAnchor = active?.rich && localDrag.host.contains(anchorNode);
+    const origin = useAnchor ? readPosition(anchorNode, anchorOffset)
+      : active?.region ? selectedPosition(active.input.selectionDirection === 'backward') : null;
+    restoreForClick();
+    if (useAnchor && anchorNode.isConnected) localDrag.anchor = [anchorNode, anchorOffset];
+    else if (origin != null) localDrag.anchor = restoredTextPoint(origin);
+    if (!localDrag.anchor) {
+      const start = document.caretRangeFromPoint(localDrag.x - scrollX, localDrag.y - scrollY);
+      if (!start || !paper.contains(start.startContainer)) { localDrag = null; return; }
+      localDrag.anchor = [start.startContainer, start.startOffset];
+    }
+    paper.focus({ preventScroll: true });
+  }
+  const end = document.caretRangeFromPoint(event.clientX, event.clientY);
+  if (!end || !paper.contains(end.startContainer) || !paper.contains(localDrag.anchor[0])) return;
+  event.preventDefault();
+  selection.setBaseAndExtent(...localDrag.anchor, end.startContainer, end.startOffset);
+}
+document.addEventListener('mousemove', e => {
+  if (e.buttons & 1) extendLocalDrag(e);
+  else localDrag = null;
+});
+window.addEventListener('blur', () => { localDrag = null; });
 // A drag can start in a rendered paragraph while an unrelated textarea or
 // paragraph is still the editing host. Give the new selection an input target
 // before Chromium dispatches typing, paste or the first IME composition.
 document.addEventListener('mouseup', e => {
+  if (e.button === 0) {
+    if (localDrag?.anchor) extendLocalDrag(e);
+    localDrag = null;
+  }
   if (e.button !== 0 || sourceMode || readOnly || editorOptions.revealMarkupOnFocus ||
       composingField || active?.rich?.composition || document.activeElement === area()) return;
   const selection = getSelection();
   if (selection.isCollapsed || !selection.rangeCount) return;
   const range = selection.getRangeAt(0);
-  if (!paper.contains(range.commonAncestorContainer) || active?.rich?.root.contains(range.commonAncestorContainer) ||
+  const mark = active?.rich?.mark;
+  const leavingMark = mark && mark.contains(range.startContainer) !== mark.contains(range.endContainer);
+  if (!paper.contains(range.commonAncestorContainer) || (!leavingMark && active?.rich?.root.contains(range.commonAncestorContainer)) ||
       tableSelectionPlan()) return;
   const left = documentSelectionEdge(range.startContainer, range.startOffset, false);
   const right = documentSelectionEdge(range.endContainer, range.endOffset, true);
@@ -1101,8 +1162,14 @@ document.addEventListener('mouseup', e => {
   if (active?.rich && left.root !== right.root) {
     // A list prefix belongs to its item, not to the first inline mark.
     // Keep the original per-item maps for both ends, even for IME commits.
-    const relative = edge => ({ ...edge, position: edge.position - active.start, base: edge.base - active.start });
-    active.rich.drag = { left: relative(left), right: relative(right) };
+    const relative = (edge, last) => {
+      if (mark && mark.contains(edge.node)) {
+        const point = restoredTextPoint(edge.position);
+        if (point) edge = documentSelectionEdge(...point, last) ?? edge;
+      }
+      return { ...edge, position: edge.position - active.start, base: edge.base - active.start };
+    };
+    active.rich.drag = { left: relative(left, false), right: relative(right, true) };
   }
   if (backwards && active?.rich && !selection.isCollapsed) {
     const next = selection.getRangeAt(0);
