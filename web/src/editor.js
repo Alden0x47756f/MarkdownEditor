@@ -9,7 +9,7 @@ import { numberCode, codeTab } from './code-preferences.js';
 import './markdown-preferences.css';
 import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
-import { listRowAt, listEnter, leaveListItem, listIndent, ListRun, formatList } from './lists.js';
+import { listRowAt, listEnter, leaveListItem, joinListContinuation, listIndent, ListRun, formatList } from './lists.js';
 import { afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
@@ -1431,12 +1431,19 @@ function setListKind(id) {
 
 function handleListKey(event) {
   const key = event.key;
-  if (!['Enter','Backspace','Tab'].includes(key) ||
+  if (!['Enter','Backspace','Delete','Tab'].includes(key) ||
       event.altKey || ((event.ctrlKey || event.metaKey) && (key !== 'Enter' || event.shiftKey))) return false;
   const input = area();
   if (!input || (input !== document.activeElement && !(active?.listPart && active.rich?.root.contains(document.activeElement)))
       || active?.fence || active?.region?.cell || active?.markCell) return false;
   const start = selectedPosition(), end = selectedPosition(true);
+  if (key === 'Delete' && !active?.listPart) return false;
+  if (key === 'Backspace' || key === 'Delete') {
+    if (start !== end || event.shiftKey) return false;
+    const i = input.selectionStart;
+    if (active?.listPart && (key === 'Delete' ? i < input.value.length && input.value[i] !== '\n'
+                                             : i > 0 && input.value[i - 1] !== '\n')) return false;
+  }
   if (!active?.listPart) {
     const beginning = input.selectionStart ? input.value.lastIndexOf('\n', input.selectionStart - 1) + 1 : 0;
     if (!/^(?:[ \t>]|[-+*]|\d)/.test(input.value.slice(beginning))) return false;
@@ -1444,6 +1451,11 @@ function handleListKey(event) {
   const parsed = layout(doc.text, context);
   const part = listRowAt(parsed, start);
   if (!part || end > part.end || (sourceMode && start < part.item.bodyStart)) return false;
+  if (active?.listPart && (key === 'Backspace' || key === 'Delete')) {
+    const join = joinListContinuation(parsed, part.item, start, key === 'Delete');
+    if (join) { applyListEdit(join); return true; }
+    if (key === 'Delete') return false;
+  }
   const marks = [];
   if (active?.listPart) {
     for (let el = input.parentElement; el && !el.hasAttribute('data-list-part'); el = el.parentElement) {
@@ -1452,10 +1464,9 @@ function handleListKey(event) {
   }
   const ones = markdownOptions.orderedStyle === 'one';
   if (key === 'Backspace') {
-    if (start !== end || event.shiftKey) return false;
     const body = input.closest('[data-list-part]');
     let atMarker = start === part.item.bodyStart;
-    if (!atMarker && body && part.start === part.item.bodyStart && input.selectionStart === 0) {
+    if (!atMarker && body && start <= part.item.lineEnd && part.start === part.item.bodyStart && input.selectionStart === 0) {
       const prior = document.createRange();
       prior.selectNodeContents(body);
       prior.setEndBefore(input);
@@ -2087,6 +2098,16 @@ function moveOutsideTable(cell, forward, vertical) {
 }
 
 function moveVisualCaret(event) {
+  if (active?.listPart && !active.rich && ['Home', 'End'].includes(event.key) &&
+      !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && event.target === active.input) {
+    const field = active.input, body = field.closest('[data-list-part]');
+    const lines = new CaretLines(body, field);
+    try {
+      const { row } = lines.caret(field, field.selectionStart);
+      const target = lines.point(row, event.key === 'End' ? 1e6 : -1e6);
+      return target.node !== field && target.node !== body && putCaret(body, target);
+    } finally { lines.dispose(); }
+  }
   if (!active || sourceMode || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) ||
       event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || active.region?.cell || active.markCell) return false;
   const field = active.rich ? null : active.input;

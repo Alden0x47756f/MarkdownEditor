@@ -233,6 +233,28 @@ export function leaveListItem(model, item, start, eol, options = {}) {
   return { start: line, end: item.bodyStart, insert: prefix, caret: line + prefix.length };
 }
 
+// After a continuation gets text, a soft break can become part of the
+// previous inline token. Use physical lines and ownership, not the lifetime
+// of a particular textarea, to find the exact separator to remove.
+export function joinListContinuation(model, item, caret, forward) {
+  const { text, offsets, lists } = model;
+  const line = offsets.findLastIndex(offset => offset <= caret);
+  let left = forward ? line : line - 1, right = left + 1;
+  const endAt = i => rowEnd(text, offsets, i + 1);
+  const blank = i => i > item.line && i < item.last && !lists.continuationLines.has(i) &&
+    text.slice(offsets[i], endAt(i)).trimEnd() === item.quote.trimEnd();
+  if (forward && blank(right)) right++;
+  if (!forward && blank(left)) left--;
+  if (left < item.line || right >= item.last || right >= offsets.length) return null;
+  const start = endAt(left);
+  const content = text.slice(offsets[right], endAt(right));
+  const end = offsets[right] + /^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(content)[0].length;
+  if (caret !== (forward ? start : end)) return null;
+  const owns = at => item.parts.some(part => part.start <= at && part.end >= at);
+  if (!owns(start) || !owns(end)) return null;
+  return { start, end, insert: '', caret: start };
+}
+
 export function listEnter(model, part, start, end, eol, mode = 'item', marks = [], options = {}) {
   const { text, offsets } = model;
   const { item } = part;

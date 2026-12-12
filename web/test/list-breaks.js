@@ -73,4 +73,50 @@ export async function checkListBreaks(page, send, snapshot) {
   await page.keyboard.press('End');
   await page.keyboard.press('Shift+Enter');
   assert.ok(Math.abs((await gaps()).siblings - authored.siblings) < 0.1, 'explicit sibling paragraph spacing survives');
+  await checkListJoining(page, send, snapshot);
+}
+
+export async function checkListJoining(page, send, snapshot) {
+  const load = text => send({ type: 'load', text });
+  const press = async (...keys) => { for (const key of keys) await page.keyboard.press(key); };
+  const undo = () => send({ type: 'command', id: 'undo' });
+  const rows = page.locator('#paper [data-list-part]');
+  for (const [prefix, tail] of [['- ', '- 尾'], ['1. ', '2. 尾'], ['> - [x] ', '> - [ ] 尾'], ['1. 父\r\n   - ', '2. 尾']]) {
+    const original = prefix + '甲乙\r\n' + tail;
+    for (const keys of [['Shift+Enter'], ['Control+Enter'], ['Shift+Enter', 'Shift+Enter']]) {
+      await load(original);
+      await rows.nth(prefix.includes('\n') ? 1 : 0).click();
+      await press('End', ...keys);
+      const split = await snapshot();
+      assert.notEqual(split, original);
+      await press('Backspace');
+      assert.equal(await snapshot(), original, 'empty list continuation ' + keys);
+      await undo();
+      assert.equal(await snapshot(), split);
+      await page.keyboard.insertText('丙');
+      await press('Home', 'Backspace');
+      assert.equal(await snapshot(), original.replace('甲乙', '甲乙丙'), 'nonempty list continuation ' + keys);
+      await page.keyboard.insertText('续');
+      assert.equal(await snapshot(), original.replace('甲乙', '甲乙续丙'), 'caret stays at join');
+      await load(split);
+      await rows.nth(prefix.includes('\n') ? 1 : 0).click();
+      await press('End', 'Delete');
+      assert.equal(await snapshot(), original, 'delete toward a continuation ' + keys);
+    }
+  }
+  for (const key of ['Shift+Enter', 'Control+Enter']) {
+    const original = '- 甲乙\n- 丙丁';
+    await load(original);
+    await rows.first().click();
+    await press('Home', 'ArrowRight', key, 'Backspace');
+    assert.equal(await snapshot(), original);
+  }
+  await load('- 前 **粗** 后\n- 第二项');
+  await rows.first().click({ position: { x: 3, y: 6 } });
+  await press('End');
+  await page.keyboard.insertText('末');
+  await press('Home');
+  await page.keyboard.insertText('首');
+  assert.equal(await snapshot(), '- 首前 **粗** 后末\n- 第二项');
+  console.log('Passed list continuation joins, nested list undo and visual Home/End.');
 }
