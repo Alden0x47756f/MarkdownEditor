@@ -23,9 +23,12 @@ export function tableContainers(model, table) {
 
 // markdown-it exposes physical row numbers. Locate individual fields without
 // rewriting the row, including its quote/list prefix, alignment or whitespace.
-function fields(model, row, n = Number(row.dataset.tableLine)) {
+function fields(model, row, n = Number(row.dataset.tableLine), text = model.text) {
   const base = model.offsets[n];
-  const line = model.text.slice(base, model.offsets[n + 1] ?? model.text.length).replace(/[\r\n]+$/, '');
+  // An active cell can grow or gain missing columns before the next layout.
+  // Its edits always stay on this row (line breaks are encoded as <br>).
+  const end = (model.offsets[n + 1] ?? model.text.length) + (text.length - model.text.length);
+  const line = text.slice(base, end).replace(/[\r\n]+$/, '');
   const table = row.closest('table');
   const parsed = parseTableRow(line, tableContainers(model, table), n === Number(table.rows[0].dataset.tableLine));
   let start = parsed.prefix.length + Number(parsed.leading);
@@ -56,8 +59,8 @@ export function hitTable(model, cell, node, offset) {
   return part.start + (hit?.position ?? part.raw.length);
 }
 
-export function cellSource(model, cell) {
-  return fields(model, cell.parentElement)[cell.cellIndex];
+export function cellSource(model, cell, text) {
+  return fields(model, cell.parentElement, undefined, text)[cell.cellIndex];
 }
 
 function cellFrame(field, value, header) {

@@ -114,6 +114,27 @@ async function checkShortRows(page, send, snapshot) {
     await page.keyboard.insertText('替');
     assert.equal(await snapshot(), header + '甲 |  | 替 |');
   }
+  // Spaces around a cell are table padding. They must not turn the
+  // delimiters of an italic run into operators between adjacent cells.
+  for (const row of ['| 甲 |  |  |', '| 甲 |']) {
+    for (const [style, tag] of [['italic', 'em'], ['bold', 'strong'], ['underline', 'u']]) {
+      await send({type: 'load', text: header + row});
+      await cells.last().click();
+      await command(style);
+      await page.keyboard.insertText(' 字 ');
+      const styled = await snapshot();
+      await command(style);
+      assert.equal(await snapshot(), styled, 'leave ' + style + ' without inserting another pair');
+      await page.keyboard.insertText('外');
+      await key('Escape');
+      assert.equal(await cells.last().locator(tag).textContent(), ' 字 ');
+      assert.deepEqual(await cells.allTextContents(), ['甲', '', ' 字 外']);
+      await command('undo');
+      assert.equal(await snapshot(), styled);
+      await command('undo');
+      assert.equal(await snapshot(), header + row);
+    }
+  }
   const session = await page.context().newCDPSession(page);
   try {
     for (const compose of [false, true]) {

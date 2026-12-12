@@ -245,7 +245,7 @@ function syncInput(event, retainLineEndings = false) {
   if (active?.region && !input.value && raw && (active.region.cell || event?.inputType?.startsWith('delete')) && !event?.isComposing) {
     // The editor inside a styled list or cell run contains no delimiters.
     // Delete both sides along with its last character in a single undo step.
-    const [line, after] = logicalLine(doc.text, range.start);
+    const [line, after] = activeCellBounds(range.start, range.end) ?? logicalLine(doc.text, range.start);
     const span = expandEmptyMarks(doc.text.slice(line, after), range.start - line, range.end - line);
     if (line + span.first < range.start) {
       const frame = editedCellFrame(model, active.region.cell, line + span.first, line + span.last, active.end - active.originalEnd);
@@ -529,12 +529,24 @@ function fencedRegion(pos) {
     (pos === doc.text.length && t.map[1] === model.offsets.length)));
 }
 
+// Parse marks in the same cell as the renderer, excluding table padding,
+// separators, and unrelated delimiters from the other columns.
+function activeCellBounds(first, last = first) {
+  const cell = active?.region?.cell ?? active?.markCell;
+  if (sourceMode || !cell) return;
+  const field = cellSource(model, cell, doc.text);
+  if (field && field.start <= first && last <= field.start + field.raw.length)
+    return [field.start, field.start + field.raw.length];
+}
+
 function activateCell(cell, pos, end = pos) {
   const index = Number(cell.closest('.block').dataset.index);
   const field = cellSource(model, cell);
   const hit = inlineAt(cell, field.raw, pos - field.start);
-  if (hit ? pos < field.start + hit.start || end > field.start + hit.end : end > pos) {
-    // A caret just outside the last formatted run cannot use its textarea.
+  if (hit ? pos < field.start + hit.start || end > field.start + hit.end
+          : end > pos || (field.raw.length && pos < field.start + field.raw.length)) {
+    // An empty <u></u> has no text node. Keep the exact source caret, just
+    // as for a position outside the first or last formatted run.
     activateRendered(field.start, field.start + field.raw.length, cell, pos, end, index);
     cell.setAttribute('aria-label', '编辑单元格');
     active.markCell = cell;
@@ -1865,7 +1877,7 @@ function keepExitedEmphasis() {
   const step = doc.undoStack.at(-1);
   if (step?.start !== span.last || step.removed || doc.undoStack.at(-2) !== prior ||
       !/^[\p{L}\p{M}\p{N}]/u.test(step.insert)) return;
-  const [from, to] = logicalLine(doc.text, span.last);
+  const [from, to] = activeCellBounds(span.last) ?? logicalLine(doc.text, span.last);
   const matches = text => markRanges(text, from).some(mark =>
     mark.first === span.first && mark.last === span.last && mark.tag === span.tag);
   if (matches(doc.text.slice(from, to))) return;
@@ -1904,13 +1916,14 @@ function formatInline(id) {
   }
   const raw = input ? input.value : doc.text;
   const pending = first === last && pendingPair() ? emptyPair : null;
+  const bounds = input ? undefined : activeCellBounds(first, last);
   if (!pending && first === last && !active?.fence && !active?.formula) {
-    const edge = caretFormatEdge(raw, first, id);
+    const edge = caretFormatEdge(raw, first, id, bounds);
     if (edge != null) {
       if (input) input.setSelectionRange(edge, edge);
       else editAt(edge);
       if (!sourceMode && edge > first && raw[edge - 1] === '_' && (id === 'bold' || id === 'italic')) {
-        const pos = selectedPosition(), [from, to] = logicalLine(doc.text, pos);
+        const pos = selectedPosition(), [from, to] = activeCellBounds(pos) ?? logicalLine(doc.text, pos);
         const span = markRanges(doc.text.slice(from, to), from).find(m =>
           m.last === pos && m.tag === (id === 'bold' ? 'STRONG' : 'EM'));
         if (span) exitedEmphasis = { span, prior: doc.undoStack.at(-1) };
@@ -1929,7 +1942,7 @@ function formatInline(id) {
     const close = styles.map(s => inlineDelimiters[s][1]).reverse().join('');
     edit = { first: first - pending.left, last: last + pending.right, insert: open + close,
       left: open.length, right: close.length };
-  } else edit = formatSelection(raw, first, last, id);
+  } else edit = formatSelection(raw, first, last, id, bounds);
   if (!edit) return;
   const caret = edit.first + edit.left, selectionEnd = edit.first + edit.insert.length - edit.right;
   if (input) {

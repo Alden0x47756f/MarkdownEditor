@@ -33,9 +33,9 @@ export function markRanges(raw, base = 0, root) {
 
 // At a visible boundary, two source positions share the same screen point.
 // Toggle the caret across the delimiter rather than inserting another pair.
-export function caretFormatEdge(raw, offset, id) {
+export function caretFormatEdge(raw, offset, id, bounds) {
   if (!tags[id]) return;
-  const [from, to] = logicalLine(raw, offset);
+  const [from, to] = bounds ?? logicalLine(raw, offset);
   const spans = markRanges(raw.slice(from, to), from);
   if (id === 'bold' || id === 'italic') {
     // A triple delimiter represents two independent toggles. Within its
@@ -329,7 +329,7 @@ function emphasisLine(raw, id, first, last, begin, endOfGroup) {
   return { full, edit };
 }
 
-function formatRun(raw, first, last, id) {
+function formatRun(raw, first, last, id, bounds) {
   let text = raw.slice(first, last);
   if (text.trim() && id !== 'link') {
     first += text.length - text.trimStart().length;
@@ -338,8 +338,8 @@ function formatRun(raw, first, last, id) {
   }
   let [open, close] = inlineDelimiters[id];
   if (text && tags[id]) {
-    const [from] = logicalLine(raw, first);
-    const [, to] = logicalLine(raw, last);
+    const [from] = bounds ?? logicalLine(raw, first);
+    const [, to] = bounds ?? logicalLine(raw, last);
     const spans = markRanges(raw.slice(from, to), from);
     for (const span of spans) {
       if (!tags[id].includes(span.tag)) {
@@ -448,16 +448,16 @@ function emphasisRanges(raw, first, last, multi) {
   return [[first, last]];
 }
 
-export function formatSelection(raw, first, last, id) {
+export function formatSelection(raw, first, last, id, bounds) {
   const multi = /[\r\n]/.test(raw.slice(first, last));
   let edits;
   if (first < last && (id === 'bold' || id === 'italic')) {
-    const ranges = emphasisRanges(raw, first, last, multi);
+    const ranges = bounds ? [[first, last, ...bounds]] : emphasisRanges(raw, first, last, multi);
     const lines = ranges.map(range => emphasisLine(raw, id, ...range)).filter(Boolean);
     const enable = lines.some(line => !line.full);
     edits = lines.map(line => line.edit(enable)).filter(Boolean);
   } else {
-    if (!multi) return formatRun(raw, first, last, id);
+    if (!multi) return formatRun(raw, first, last, id, bounds);
     edits = textLineRanges(raw, first, last).map(([a, b]) => formatRun(raw, a, b, id));
   }
   if (!edits.length) return null;
