@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
 import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
-import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, markRanges, splitMarks } from './inline-edit.js';
+import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -2235,8 +2235,9 @@ function moveRenderedEdge(event) {
     }
     return true;
   }
-  if (doc.replace(from, to, '')) {
-    editAt(from);
+  const join = joinInlineEdit(doc.text, from, to) ?? { first: from, last: to, insert: '', caret: from };
+  if (doc.replace(join.first, join.last, join.insert)) {
+    editAt(join.caret);
     changed();
   }
   return true;

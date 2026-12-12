@@ -1,5 +1,5 @@
 import { graphemes, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
-import { expandEmptyMarks, markRanges } from './inline-edit.js';
+import { expandEmptyMarks, joinInlineEdit, markRanges } from './inline-edit.js';
 import { encodeCellText } from './table.js';
 import { normalize, rawIndex } from './model.js';
 import { joinCodeSelection } from './code-fence.js';
@@ -34,6 +34,10 @@ export function joinedSelection(left, right, text, raw) {
   if (closing && lineBreak >= 0) {
     text = text.slice(0, lineBreak) + closing + text.slice(lineBreak);
     closing = '';
+  }
+  if (!text && !left.code && !right.code) {
+    const merged = joinInlineEdit(raw ?? left.raw, first, last, closing, opening);
+    if (merged) return merged;
   }
   const edit = { first, last, insert: text + closing + opening, caret: first + text.length };
   if (left.root !== right.root && (left.code || right.code))

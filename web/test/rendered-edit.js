@@ -223,6 +223,14 @@ export async function checkRenderedEditing(page, send, snapshot) {
       assert.equal(await snapshot(), '甲' + symbol + '乙');
     }
   }
+  const controlText = 'HEAD\0TAIL\u2028行\u2029尾\r\n正文';
+  await load(controlText);
+  await clickText('p', 1);
+  await page.keyboard.press('Control+Home');
+  await page.keyboard.insertText('X');
+  await page.keyboard.press('Control+End');
+  await page.keyboard.insertText('Y');
+  assert.equal(await snapshot(), 'X' + controlText + 'Y');
   await load('a `&amp;` z');
   await page.locator('#paper p').click({ position: { x: 2, y: 6 } });
   await select('code', 1, 4);

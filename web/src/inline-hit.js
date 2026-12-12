@@ -7,6 +7,9 @@ export function decodeRun(raw) {
   const offsets = [0];
   for (let i = 0; i < raw.length;) {
     let value = raw[i++];
+    // Markdown displays NUL as U+FFFD. Match the displayed glyph while
+    // preserving its original character in the backing document.
+    if (value === '\0') value = '\uFFFD';
     if (value === '\r') { if (raw[i] === '\n') i++; value = '\n'; }
     else if (value === '\\' && i < raw.length && /[!-/:-@\[-`{-~]/.test(raw[i])) value = raw[i++];
     else if (value === '&') {
@@ -98,7 +101,7 @@ export function inlineRuns(root, raw) {
               if (cell && body.startsWith('\\|', i)) i++;
               if (body.startsWith('\r\n', i)) i++;
               const c = body[i++];
-              flat += c === '\n' || c === '\r' ? ' ' : c;
+              flat += c === '\n' || c === '\r' ? ' ' : c === '\0' ? '\uFFFD' : c;
             positions.push(first + i);
           }
           const padded = flat.startsWith(' ') && flat.endsWith(' ') && /[^ ]/.test(flat);

@@ -53,6 +53,42 @@ export function expandEmptyMarks(raw, first, last) {
   return { first, last };
 }
 
+// Removing a paragraph break between **one** and **two** would expose
+// four stars. Remove only matching pairs confirmed by the inline parser.
+export function joinInlineRuns(left, right) {
+  if (!/[*_~^=\x60]$/.test(left) || left.at(-1) !== right[0]) return { left, right };
+  const ends = new Map(markRanges(left).map(mark => [mark.last, mark]));
+  const starts = new Map(markRanges(right).map(mark => [mark.first, mark]));
+  let a = left.length, b = 0;
+  while (ends.has(a) && starts.has(b)) {
+    const x = ends.get(a), y = starts.get(b);
+    if (x.tag !== y.tag || x.tag === 'A' ||
+        left.slice(x.first, x.inner) !== right.slice(y.first, y.inner) ||
+        left.slice(x.insideEnd, x.last) !== right.slice(y.insideEnd, y.last)) break;
+    a = x.insideEnd;
+    b = y.inner;
+  }
+  return { left: left.slice(0, a), right: right.slice(b) };
+}
+
+// A partial selection can leave generated markers on either side. Coalesce
+// those first and include any remaining source markers in the same undo step.
+export function joinInlineEdit(raw, first, last, closing = '', opening = '') {
+  if (!/[*_~^=\x60]/.test(closing.at(-1) || raw[first - 1] || '') ||
+      (closing.at(-1) || raw[first - 1]) !== (opening[0] || raw[last])) return null;
+  const [start] = logicalLine(raw, first);
+  const [, end] = logicalLine(raw, last);
+  const left = raw.slice(start, first) + closing;
+  const right = opening + raw.slice(last, end);
+  const merged = joinInlineRuns(left, right);
+  if (merged.left.length === left.length) return null;
+  const a = left.length - merged.left.length, b = right.length - merged.right.length;
+  first -= Math.max(0, a - closing.length);
+  last += Math.max(0, b - opening.length);
+  const insert = closing.slice(0, -a) + opening.slice(b);
+  return { first, last, insert, caret: first + Math.max(0, closing.length - a) };
+}
+
 function formatRun(raw, first, last, id) {
   let text = raw.slice(first, last);
   if (text.trim() && id !== 'link') {

@@ -6,6 +6,32 @@ export async function checkBlockBoundaries(page, send, snapshot) {
   const click = text => page.getByText(text, { exact: true }).click();
   const undo = () => send({ type: 'command', id: 'undo' });
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  for (const mark of ['**', '*', '\x60', '***', '~~']) {
+    for (const [gap, key] of [['\r\n\r\n', 'Delete'], ['\n\n', 'Backspace'], ['\r\n', 'Delete'], [' + ', 'Backspace']]) {
+      const original = '前' + mark + '甲' + mark + gap + mark + '乙' + mark + '后';
+      await load(original);
+      if (gap === ' + ') {
+        await page.locator('#paper p').click({ position: { x: 1, y: 8 } });
+        await page.locator('#paper p').evaluate(p => {
+          const node = [...p.childNodes].find(n => n.data === ' + ');
+          getSelection().setBaseAndExtent(node, 0, node, 3);
+        });
+      } else if (key === 'Delete') {
+        await page.locator('#paper p').first().click({ position: { x: 1, y: 8 } });
+        await press('End');
+      } else {
+        await page.locator('#paper p').last().click({ position: { x: 320, y: 8 } });
+        await press('Home');
+      }
+      await press(key);
+      assert.equal(await snapshot(), '前' + mark + '甲乙' + mark + '后', original);
+      await page.keyboard.insertText('字');
+      assert.equal(await snapshot(), '前' + mark + '甲字乙' + mark + '后', 'caret stays at the join');
+      await undo();
+      await undo();
+      assert.equal(await snapshot(), original);
+    }
+  }
 
   for (const [block, field] of [
     ['~~~js\r\ncode\r\n~~~', '编辑代码'], ['$$\r\nx\r\n$$', '编辑公式'],
