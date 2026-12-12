@@ -48,6 +48,40 @@ export function textareaEdit(raw, nextValue, preferredEol = '\n') {
   return { start, end, insert: delta.insert.replace(/\n/g, eol) };
 }
 
+// Apply a non-user change (rebasing an image URL on Save As) through a
+// history stack. Work from the current text toward older or future states.
+// In each state 'current' is the string that would be replaced by 'other'.
+function relocateStack(stack, current, other, at, before, after) {
+  const delta = after.length - before.length;
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const edit = stack[i], value = edit[current], next = edit[other];
+    const end = edit.start + value.length;
+    if (at + before.length <= edit.start) {
+      edit.start += delta;
+    } else if (end <= at) {
+      at += next.length - value.length;
+    } else {
+      // A filename edit in the unchanged suffix can keep its original
+      // granularity even after adding/removing parent directories.
+      const index = edit.start - at;
+      if (index >= 0 && end <= at + before.length && index + delta >= 0 &&
+          before.slice(index) === after.slice(index + delta) && next.length + before.length > value.length) {
+        before = before.slice(0, index) + next + before.slice(index + value.length);
+        after = after.slice(0, index + delta) + next + after.slice(index + delta + value.length);
+        edit.start += delta;
+        continue;
+      }
+      // This edit introduced or replaced the URL itself. Include the full
+      // destination on both sides and leave the earlier document untouched.
+      const left = Math.max(0, index), right = Math.max(0, at + before.length - end);
+      edit[current] = value.slice(0, Math.max(0, -index)) + after + value.slice(before.length - index);
+      edit[other] = before.slice(0, left) + next + before.slice(before.length - right);
+      edit.start = Math.min(edit.start, at);
+      break;
+    }
+  }
+}
+
 export class DocumentText {
   constructor() { this.load(''); }
   load(text, defaultEol = '\n') {
@@ -80,6 +114,28 @@ export class DocumentText {
     this.text = this.text.slice(0, start) + insert + this.text.slice(end);
     if (this.beforeComposition === null) this.record(start, removed, insert);
     return true;
+  }
+  relocate(changes, positions = []) {
+    this.endComposition();
+    // Positions are UTF-16 offsets in the pre-save document. Walk from the
+    // end so earlier image ranges remain valid, even for mixed line endings.
+    let tail = this.text.length;
+    const pieces = [];
+    for (const { start, end, insert } of changes) {
+      const before = this.text.slice(start, end);
+      if (insert === before) continue;
+      relocateStack(this.undoStack, 'insert', 'removed', start, before, insert);
+      relocateStack(this.redoStack, 'removed', 'insert', start, before, insert);
+      const delta = insert.length - before.length;
+      positions = positions.map(pos => pos <= start ? pos : pos >= end ? pos + delta
+        : Math.max(start, pos + delta));
+      pieces.push(this.text.slice(end, tail), insert);
+      tail = start;
+    }
+    pieces.push(this.text.slice(0, tail));
+    this.text = pieces.reverse().join('');
+    this.historySize = this.undoStack.reduce((sum, edit) => sum + edit.removed.length + edit.insert.length, 0);
+    return positions;
   }
   record(start, removed, insert) {
     this.undoStack.push({ start, removed, insert });

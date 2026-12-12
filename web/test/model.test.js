@@ -2,6 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DocumentText, lineOffsets, normalize, replacement, textareaEdit } from '../src/model.js';
 
+test('moving a document changes image paths without consuming undo or redo', () => {
+  const doc = new DocumentText();
+  doc.load('前😀\r\n![甲](a.png)\n后');
+  const suffix = '\n![乙](b.png)';
+  doc.replace(doc.text.length, doc.text.length, suffix);
+  const at = doc.text.indexOf('后');
+  doc.replace(at, at, '备注');
+  doc.replace(0, 1, '首');
+  doc.history(false);
+  const moves = ['b.png', 'a.png'].map(path => {
+    const start = doc.text.indexOf(path);
+    return { start, end: start + path.length, insert: '../' + path };
+  });
+  assert.deepEqual(doc.relocate(moves, [at, at + 2]), [at + 3, at + 5]);
+  const saved = '前😀\r\n![甲](../a.png)\n备注后\n![乙](../b.png)';
+  assert.equal(doc.text, saved);
+  doc.history(true);
+  assert.equal(doc.text, saved.replace('前', '首'));
+  doc.history(false);
+  doc.history(false);
+  assert.equal(doc.text, saved.replace('备注', ''));
+  doc.history(false);
+  assert.equal(doc.text, '前😀\r\n![甲](../a.png)\n后');
+  assert.equal(doc.historySize, 0);
+  doc.history(true);
+  doc.history(true);
+  assert.equal(doc.text, saved);
+});
+
+test('editing part of an image destination before Save As never splices adjacent text', () => {
+  const doc = new DocumentText();
+  doc.load('![a](a.png) 结束');
+  doc.replace(5, 6, 'b');
+  doc.relocate([{ start: 5, end: 10, insert: '../b.png' }]);
+  doc.history(false);
+  assert.equal(doc.text, '![a](../a.png) 结束');
+  doc.history(true);
+  assert.equal(doc.text, '![a](../b.png) 结束');
+});
+
 test('a replacement never places history carets between UTF-16 halves or CR and LF', () => {
   assert.deepEqual(replacement('a😀b', 'a😁b'), {start: 1, end: 3, insert: '😁'});
   assert.deepEqual(replacement('a\r\nb', 'a\nb'), {start: 1, end: 3, insert: '\n'});

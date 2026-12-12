@@ -19,8 +19,11 @@ internal static partial class ImageReferences
     [GeneratedRegex("""(?:^|\s)(?<name>[^\s"'=<>/`]+)\s*=\s*(?:"(?<val>[^"]*)"|'(?<val>[^']*)'|(?<val>[^\s"'=<>`]+))""",RegexOptions.IgnoreCase)]
     private static partial Regex HtmlAttributes();
 
-    public static string ForSaveAs(string text,string previousDirectory,string nextDirectory)
+    public readonly record struct PathChange(int Start,int End,string Insert);
+
+    public static string ForSaveAs(string text,string previousDirectory,string nextDirectory,out PathChange[] changes)
     {
+        changes=[];
         if(string.IsNullOrEmpty(previousDirectory) || string.Equals(previousDirectory,nextDirectory,StringComparison.OrdinalIgnoreCase))return text;
         var edits=new Dictionary<(int Start,int Length),string>();
         var doc=Markdown.Parse(text,Pipeline);
@@ -47,9 +50,11 @@ internal static partial class ImageReferences
             }
         }
         if(edits.Count==0)return text;
+        changes=edits.OrderByDescending(x=>x.Key.Start)
+            .Select(x=>new PathChange(x.Key.Start,x.Key.Start+x.Key.Length,x.Value)).ToArray();
         var output=new StringBuilder(text);
-        foreach(var edit in edits.OrderByDescending(x=>x.Key.Start)){
-            output.Remove(edit.Key.Start,edit.Key.Length);output.Insert(edit.Key.Start,edit.Value);
+        foreach(var edit in changes){
+            output.Remove(edit.Start,edit.End-edit.Start);output.Insert(edit.Start,edit.Insert);
         }
         return output.ToString();
     }

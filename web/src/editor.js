@@ -769,7 +769,7 @@ function editAt(position, selectionEnd = position, typing = false) {
   }
 }
 
-function switchSource(force) {
+function documentPositions() {
   let pos = selectedPosition(), end = selectedPosition(true);
   const selection = getSelection();
   if (!sourceMode && !selection.isCollapsed && selection.rangeCount && active?.rich?.root !== paper) {
@@ -779,6 +779,25 @@ function switchSource(force) {
       end = documentSelectionEdge(range.endContainer, range.endOffset, true)?.position ?? end;
     }
   }
+  return [pos, end];
+}
+
+function relocateDocument(changes) {
+  // Saving to a new directory is still the same document. Keep the editor,
+  // scroll position and undo history when local image URLs are adjusted.
+  if (!changes.length && !paper.querySelector('img')) return;
+  const editing = !!area();
+  const [start, end] = doc.relocate(changes, documentPositions());
+  const top = sourceMode ? source.scrollTop : scrollY;
+  redraw();
+  lastPosition = start;
+  if (editing) editAt(start, end);
+  if (sourceMode) source.scrollTop = top;
+  else scrollTo(0, top);
+}
+
+function switchSource(force) {
+  const [pos, end] = documentPositions();
   sourceMode = force ?? !sourceMode;
   redraw();
   send('mode', { source: sourceMode });
@@ -2570,11 +2589,12 @@ settings({ shortcuts });
 bridge?.addEventListener('message', ({ data }) => {
   switch (data.type) {
     case 'exportContext': htmlSections = null; context = { ...exportContext(data), segmented: data.segmented === true, equationOffset: 0 }; break;
+    case 'relocate': relocateDocument(data.changes); break;
     case 'load':
       viewport?.dispose();
       viewport = null;
       clearTimeout(outlineTimer);
-      doc.load(data.text ?? '', data.keepEol ? doc.eol : data.defaultEol ?? '\n');
+      doc.load(data.text ?? '', data.defaultEol ?? '\n');
       lastOutline = '';
       lastPosition = 0;
       readOnly = Boolean(data.readOnly);

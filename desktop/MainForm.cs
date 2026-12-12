@@ -271,10 +271,11 @@ internal sealed partial class MainForm : Form
         try {
             large?.Flush(); await Snapshot();
             string textToSave=liveText;
+            ImageReferences.PathChange[] imageChanges=[];
             if(large==null){
                 string destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
                 if(BaseDirectory.Length>0 && !string.Equals(BaseDirectory,destination,StringComparison.OrdinalIgnoreCase))
-                    textToSave=ImageReferences.ForSaveAs(liveText,BaseDirectory,destination);
+                    textToSave=ImageReferences.ForSaveAs(liveText,BaseDirectory,destination,out imageChanges);
                 if(engineText!=textToSave) {
                     engine.Call(new{op="edit",start=0,end=Encoding.UTF8.GetByteCount(engineText),text=textToSave});
                     engineText=textToSave;
@@ -287,7 +288,8 @@ internal sealed partial class MainForm : Form
                 bool moved=!string.Equals(browser!.BaseDirectory,BaseDirectory,StringComparison.OrdinalIgnoreCase);
                 browser.BaseDirectory=BaseDirectory;
                 browser.DocumentUrl=DocumentUrl();
-                if(moved) browser.Send(new {type="load",text=liveText,source,keepEol=true});
+                if(moved) browser.Send(new {type="relocate",changes=imageChanges.Select(edit=>
+                    new {start=edit.Start,end=edit.End,insert=edit.Insert})});
             }
             Remember(target);UpdateState();RefreshSide();ShowInfo(result.GetProperty("size").GetInt64());
             return true;
