@@ -68,6 +68,52 @@ export async function checkInlineCaret(page, send, snapshot) {
     await start();
     await key('Escape');
     assert.equal(await snapshot(), prefix);
+    for (const spaces of ['', '  ']) {
+      await start();
+      if (spaces) await type(spaces);
+      await cmd('undo');
+      await cmd('redo');
+      assert.equal(await page.locator('#paper hr').count(), 0);
+      await type('重做');
+      assert.equal(await snapshot(), prefix + '**' + spaces + '重做**', 'redo restores the active style');
+      await cmd('undo');
+      assert.equal(await snapshot(), prefix);
+      for (const action of ['source', 'Enter', 'Control+b', 'End', 'saveSnapshot', 'moveSnapshot']) {
+        await start();
+        if (spaces) await type(spaces);
+        if (action === 'source') { await cmd('source'); await cmd('source'); }
+        else if (action.endsWith('Snapshot')) {
+          await send({type: action, token: 'pending-pair'});
+          const text = await page.evaluate(() => window.records.filter(x => x.token === 'pending-pair').at(-1).text);
+          assert.equal(text, prefix + spaces, 'unused delimiters never go to disk');
+        } else await key(action);
+        assert.equal(await snapshot(), prefix + spaces + (action === 'Enter' ? '\r\n' : ''), action);
+        await type('后');
+        assert.equal(await snapshot(), prefix + spaces + (action === 'Enter' ? '\r\n' : '') + '后', action);
+      }
+    }
+    await start();
+    await key('Space');
+    await key('Backspace');
+    await key('Enter');
+    await type('后');
+    assert.equal(await snapshot(), prefix + '\r\n后');
+    await start();
+    await key('Control+i');
+    await key('Space');
+    await key('Enter');
+    await type('后');
+    assert.equal(await snapshot(), prefix + ' \r\n后');
+    for (const e of [' 空格 ', ' 空格']) {
+      await load('');
+      await key('Control+i');
+      await type(e);
+      await key('Escape');
+      assert.equal(await page.locator('#paper li').count(), 0, 'leading spaces do not turn italic into a list');
+      assert.equal((await page.locator('#paper em').allTextContents()).join('').trim(), '空格');
+      await cmd('undo');
+      assert.equal(await snapshot(), '');
+    }
     await start();
     await page.locator('#paper p').first().click();
     assert.equal(await snapshot(), prefix, 'leaving a pending pair does not create a horizontal rule');

@@ -67,9 +67,69 @@ export async function checkTables(page, send, snapshot) {
   await checkTableArrows(page, send, snapshot);
   await checkCellBoundaries(page, send, snapshot);
   await checkOpenEdges(page, send, snapshot);
+  await checkShortRows(page, send, snapshot);
   await checkTableContainers(page, send, snapshot);
   await checkTableTools(page, send, snapshot);
   console.log('Passed sized tables, rich cell editing and navigation, escaped pipes, padded rows, mixed EOL, undo/redo, source and reopen.');
+}
+
+async function checkShortRows(page, send, snapshot) {
+  const header = '上文\r\n\r\n| A | B | C |\n|---|---|---|\r\n';
+  const cells = page.locator('#paper td');
+  const key = name => page.keyboard.press(name);
+  const command = id => send({ type: 'command', id });
+  for (const [row, padded] of [['甲', '甲 |  | '], ['| 甲 |', '| 甲 |  | ']]) {
+    for (const [via, shortcut, marker] of [['click', 'Control+b', '**'], ['arrow', 'Control+i', '*'], ['end', '', '']]) {
+      const original = header + row;
+      await send({ type: 'load', text: original });
+      if (via === 'end') {
+        await page.locator('#paper p').first().click();
+        await key('Control+End');
+      } else if (via === 'arrow') {
+        await cells.nth(1).click();
+        await key('ArrowRight');
+      } else await cells.last().click();
+      assert.equal(await snapshot(), original, 'focus must not write missing cells');
+      assert.equal(await cells.last().locator('textarea:focus').count(), 1);
+      if (shortcut) await key(shortcut);
+      await page.keyboard.insertText('字');
+      const saved = header + padded + marker + '字' + marker + ' |';
+      assert.equal(await snapshot(), saved);
+      await key('Escape');
+      assert.deepEqual(await cells.allTextContents(), ['甲', '', '字']);
+      await command('undo');
+      assert.equal(await snapshot(), original);
+      assert.equal(await cells.last().locator('textarea:focus').count(), 1, 'undo must return to the same empty column');
+      await command('redo');
+      await page.keyboard.insertText('后');
+      assert.equal(await snapshot(), saved.replace('字', '字后'));
+    }
+  }
+  for (const cancel of ['Control+b', 'Backspace']) {
+    await send({ type: 'load', text: header + '甲' });
+    await cells.last().click();
+    await key('Control+b');
+    await key(cancel);
+    assert.equal(await snapshot(), header + '甲');
+    await page.keyboard.insertText('替');
+    assert.equal(await snapshot(), header + '甲 |  | 替 |');
+  }
+  const session = await page.context().newCDPSession(page);
+  try {
+    for (const compose of [false, true]) {
+      await send({ type: 'load', text: header + '甲' });
+      await cells.nth(1).click();
+      if (compose) await session.send('Input.imeSetComposition', { text: '字', selectionStart: 1, selectionEnd: 1 });
+      await session.send('Input.insertText', { text: '字' });
+      await key('Escape');
+      await command('undo');
+      assert.equal(await snapshot(), header + '甲');
+      assert.equal(await cells.nth(1).locator('textarea:focus').count(), 1);
+      await command('redo');
+      await page.keyboard.insertText('后');
+      assert.equal(await snapshot(), header + '甲 | 字后 |');
+    }
+  } finally { await session.detach(); }
 }
 
 export async function checkOpenEdges(page, send, snapshot) {

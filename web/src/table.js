@@ -152,7 +152,7 @@ export function encodeCellText(text, literal) {
   return text.replace(/\r\n?/g, '\n').replace(/[|\n\\]/g, c => escapeCellCharacter(c, literal));
 }
 
-export function tableCellAt(model, paper, pos) {
+export function tableCellAt(model, paper, pos, priorCell, paddedColumn) {
   let lo = 0, hi = model.offsets.length;
   while (lo + 1 < hi) {
     const mid = (lo + hi) >>> 1;
@@ -164,6 +164,11 @@ export function tableCellAt(model, paper, pos) {
   // The alignment row has no visual row. Undo or a source-mode caret on
   // that line belongs to the corresponding header cell.
   const spans = fields(model, row, lo);
+  // Undo or cancelling a shortcut can remove the pipes added for a short
+  // row. The column distinguishes the missing fields at the same offset.
+  const column = paddedColumn ?? (priorCell?.parentElement?.dataset.tableLine === row.dataset.tableLine
+    ? priorCell.cellIndex : undefined);
+  if (spans[column]?.prefix && spans[column].start === pos) return row.cells[column];
   const index = spans.findIndex((p, i) => pos <= p.start + p.raw.length ||
     (i + 1 < spans.length && pos < spans[i + 1].start));
   return row.cells[Math.min(row.cells.length - 1, index < 0 ? row.cells.length - 1 : index)];
@@ -182,6 +187,7 @@ export function cellRegion(model, cell, pos) {
   if (hit) hit.node.replaceWith(slot); else cell.append(slot);
   const region = {
     start, end: start + raw.length, slot, cell, originalText: hit?.node, value: hit?.node.data ?? '',
+    get needsCellPadding() { return !!field.prefix; },
     sourcePosition(i) { return start + (points[i] ?? raw.length); },
     viewPosition(n) {
       const i = points.findIndex(v => v >= n - start);

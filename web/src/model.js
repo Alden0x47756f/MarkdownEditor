@@ -104,14 +104,16 @@ export class DocumentText {
   beginComposition() {
     this.beforeComposition = this.text;
   }
-  endComposition(accept = true, caret) {
+  endComposition(accept = true, caret, paddedColumn) {
     const before = this.beforeComposition;
     if (before === null) return;
     this.beforeComposition = null;
     if (!accept) { this.text = before; return; }
     if (before !== this.text) {
       const { start, end, insert } = replacement(before, this.text, caret);
-      this.record(start, before.slice(start, end), insert);
+      // A composed edit can also materialize the pipes of a short table row.
+      const afterCaret = paddedColumn == null || caret == null ? 0 : Math.max(0, start + insert.length - caret);
+      this.record(start, before.slice(start, end), insert, afterCaret, paddedColumn);
     }
   }
   replace(start, end, insert, afterCaret = 0) {
@@ -190,13 +192,15 @@ export class DocumentText {
     const insert = pair.insert.slice(0, offset) + edit.insert + suffix;
     this.undoStack.length -= 2;
     this.historySize -= pair.removed.length + pair.insert.length + edit.removed.length + edit.insert.length;
-    if (insert !== pair.removed) this.record(pair.start, pair.removed, insert, suffix.length + (edit.afterCaret || 0));
+    if (insert !== pair.removed)
+      this.record(pair.start, pair.removed, insert, suffix.length + (edit.afterCaret || 0), pair.paddedColumn);
   }
-  record(start, removed, insert, afterCaret = 0) {
+  record(start, removed, insert, afterCaret = 0, paddedColumn) {
     const edit = { start, removed, insert };
     // A generated trailing separator belongs to this edit, but the next
     // character after a redo still belongs before that separator.
     if (afterCaret) edit.afterCaret = afterCaret;
+    if (paddedColumn != null) edit.paddedColumn = paddedColumn;
     this.undoStack.push(edit);
     this.historySize += removed.length + insert.length;
     this.redoStack.length = 0;

@@ -255,13 +255,22 @@ function syncInput(event, retainLineEndings = false) {
     }
   }
   const caret = event?.inputType ? input.selectionEnd : undefined;
+  const paddedColumn = region?.needsCellPadding ? region.cell.cellIndex : undefined;
   const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol, caret),
     caret == null ? undefined : region.sourcePosition(caret) - range.start)
     : textareaEdit(raw, input.value, doc.eol, retainLineEndings, caret);
   const gap = delta.insert && !(active?.listPart && /^[ \t]/.test(delta.insert)) ? active?.pendingGap || '' : '';
   delta.insert = gap + delta.insert;
   const previousLength = doc.text.length;
-  if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert)) return;
+  // A newly materialized cell may include an outer pipe beyond its text.
+  // Redo should restore the caret inside this cell, not in the next one.
+  const afterCaret = region?.cell
+    ? Math.max(0, range.start + delta.start + delta.insert.length - region.sourcePosition(input.value.length)) : 0;
+  if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert, afterCaret)) return;
+  if (paddedColumn != null) {
+    const step = composingField ?? doc.undoStack.at(-1);
+    step.paddedColumn = paddedColumn;
+  }
   if (active) {
     active.pendingGap = '';
     active.start += gap.length;
@@ -297,9 +306,9 @@ document.addEventListener('compositionstart', e => {
 });
 document.addEventListener('compositionend', e => {
   if (e.target !== composingField?.input) return;
-  const { start, end } = composingField;
+  const { start, end, paddedColumn } = composingField;
   composingField = null;
-  doc.endComposition(e.data !== '', selectedPosition(true));
+  doc.endComposition(e.data !== '', selectedPosition(true), paddedColumn);
   if (e.data !== '') finishInlineEntry();
   if (e.data === '') {
     const scroll = source.scrollTop;
@@ -747,8 +756,9 @@ function openRuleEdge(index, direction, rule) {
   return true;
 }
 
-function editAt(position, selectionEnd = position, typing = false) {
+function editAt(position, selectionEnd = position, typing = false, paddedColumn) {
   const pos = Math.max(0, Math.min(position, doc.text.length));
+  const priorCell = active?.region?.cell ?? active?.markCell;
   // A click in a freshly rendered document only needs to attach an editing host.
   if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus)
     redraw(typing ? pos : undefined, model.text !== doc.text);
@@ -756,7 +766,7 @@ function editAt(position, selectionEnd = position, typing = false) {
     setCaret(source, doc.text, pos, selectionEnd);
     return;
   }
-  const cell = tableCellAt(model, paper, pos);
+  const cell = tableCellAt(model, paper, pos, priorCell, paddedColumn);
   if (cell && (pos === selectionEnd || tableCellAt(model, paper, selectionEnd - 1) === cell)) {
     activateCell(cell, pos, selectionEnd);
     return;
@@ -890,6 +900,7 @@ function relocateDocument(changes, history = []) {
 }
 
 function switchSource(force) {
+  cancelEmptyPair('mode');
   const [pos, end] = documentPositions();
   sourceMode = force ?? !sourceMode;
   redraw();
@@ -897,7 +908,8 @@ function switchSource(force) {
   if (sourceMode) {
     gotoSourcePosition(pos, end);
   } else {
-    if (readOnly || editorOptions.revealMarkupOnFocus) paper.focus({ preventScroll: true });
+    const blank = pos === end && model.blocks.some(b => b.blank && b.start <= pos && pos <= b.end);
+    if (readOnly || (editorOptions.revealMarkupOnFocus && !blank)) paper.focus({ preventScroll: true });
     else if (!pos && end && end === doc.text.length) command('selectAll');
     else editAt(pos, end);
     scrollBlock(pos);
@@ -1739,27 +1751,61 @@ function sourceCodeKey(e, wholeLines = false) {
 }
 
 let emptyPair;
-function finishInlineEntry() {
-  if (emptyPair && doc.beforeComposition === null) {
-    doc.finishPlaceholder(emptyPair.step);
-    emptyPair = null;
-  }
+// History records outlive their DOM hosts and may move during Save As. Store
+// only relative offsets and the delimiter state needed to reopen a blank pair.
+const pendingStyles = new WeakMap();
+function rememberEmptyPair(styles, anchor, caret, left, right, spaces = '') {
+  const step = doc.undoStack.at(-1);
+  if (!step) return;
+  const state = { styles, left, right, spaces };
+  pendingStyles.set(step, { ...state, anchor: anchor - step.start, caret: caret - step.start });
+  emptyPair = { ...state, step, field: area(), anchor, caret };
 }
 
-function pendingPair() {
+function finishInlineEntry() {
+  if (!emptyPair || doc.beforeComposition !== null) return;
+  const { step, styles, spaces, anchor, caret, left, right } = emptyPair;
+  const edit = doc.undoStack.at(-1);
+  if (edit === step) return;
+  emptyPair = null;
+  if (doc.undoStack.at(-2) !== step) return;
+  doc.finishPlaceholder(step);
+  if (edit.start < caret - spaces.length || edit.start + edit.removed.length !== caret) return;
+  const body = spaces.slice(0, spaces.length - edit.removed.length) + edit.insert;
+  const cursor = caret + body.length - spaces.length;
+  // At the start of a paragraph "* " creates a list, even when the star
+  // was generated by Ctrl+I. Use the alternate spelling only for that pair.
+  if (styles.length === 1 && styles[0] === 'italic' && /^[ \t]/.test(body) &&
+      doc.text[caret - left] === '*' && doc.text[cursor] === '*') {
+    const combined = doc.undoStack.at(-1);
+    doc.replace(caret - left, cursor + 1, '_' + body + '_', 1);
+    doc.finishPlaceholder(combined);
+    editAt(cursor, cursor, true);
+  }
+  if (!/[^ \t\u3000]/.test(body))
+    rememberEmptyPair(styles, anchor, cursor, left + body.length - spaces.length, right, body);
+}
+
+function pendingPair(checkCaret = true) {
   return emptyPair?.step && emptyPair.field === area() && emptyPair.step === doc.undoStack.at(-1) &&
     doc.beforeComposition === null && !active?.rich?.composition &&
-    selectedPosition() === emptyPair.caret && selectedPosition(true) === emptyPair.caret &&
+    (!checkCaret || (selectedPosition() === emptyPair.caret && selectedPosition(true) === emptyPair.caret)) &&
     doc.text.startsWith(emptyPair.step.insert, emptyPair.step.start);
 }
 
 function cancelEmptyPair(key) {
-  if (!pendingPair()) return false;
-  const { step, anchor } = emptyPair;
+  if (!pendingPair(key !== 'click')) return false;
+  const { step, anchor, spaces, caret } = emptyPair;
+  if (key === 'Backspace' && spaces) {
+    doc.replace(caret - 1, caret, '');
+    editAt(caret - 1, caret - 1, true);
+    changed();
+    return true;
+  }
   // Leave Enter in a list or table to its structural handler, after clearing
   // only the pair just created by a shortcut. Never consume authored asterisks.
   const structural = key === 'Enter' && (active?.listPart || active?.markCell || active?.region?.cell);
-  const insert = key === 'Enter' && !structural ? doc.eol : '';
+  const insert = spaces + (key === 'Enter' && !structural ? doc.eol : '');
   const at = Math.min(step.removed.length, Math.max(0, anchor - step.start));
   doc.replace(step.start, step.start + step.insert.length, step.removed.slice(0, at) + insert + step.removed.slice(at));
   editAt(anchor + insert.length);
@@ -1768,8 +1814,31 @@ function cancelEmptyPair(key) {
 }
 
 document.addEventListener('pointerdown', event => {
-  if (!sourceMode && event.button === 0 && emptyPair && !active?.rich?.root.contains(event.target) &&
-      event.target !== active?.input) cancelEmptyPair('click');
+  if (sourceMode || event.button !== 0 || !emptyPair) return;
+  // Removing the last placeholder can expand one temporary paragraph back
+  // into several blank rows. Let the browser finish this click before reflow.
+  if (active?.rich?.root.contains(event.target) || event.target === active?.input ||
+      event.target === paper || event.target.id === 'page') return;
+  cancelEmptyPair('click');
+}, true);
+
+document.addEventListener('click', event => {
+  if (sourceMode || event.button !== 0 || !pendingPair(false)) return;
+  if (event.target === paper || event.target.id === 'page') {
+    const below = event.clientY >= paper.lastElementChild.getBoundingClientRect().bottom;
+    cancelEmptyPair('click');
+    if (below) { event.stopPropagation(); jumpToDocumentEdge(true); }
+  } else if (active?.rich?.root.contains(event.target) || event.target === active?.input) {
+    const point = selectedPosition();
+    if (point !== selectedPosition(true)) return;
+    const { step, anchor, spaces } = emptyPair;
+    const end = step.start + step.insert.length;
+    event.stopPropagation();
+    cancelEmptyPair('click');
+    const target = point < step.start ? point : point > end
+      ? point - step.insert.length + step.removed.length + spaces.length : anchor + spaces.length;
+    if (target !== anchor + spaces.length) editAt(target);
+  }
 }, true);
 
 function formatInline(id) {
@@ -1784,7 +1853,9 @@ function formatInline(id) {
     if (first == null || last == null || first >= last) return;
   } else {
     const editor = ensureInput();
-    if (sourceMode || (!active?.rich && !active?.region)) {
+    // Missing cells at the end of a short row share a single source offset.
+    // Only the selected cell's editor knows which separators to materialize.
+    if (sourceMode || (!active?.rich && !active?.region) || active?.region?.needsCellPadding) {
       input = editor;
       first = input.selectionStart;
       last = input.selectionEnd;
@@ -1810,7 +1881,7 @@ function formatInline(id) {
   if (!styles.length) { cancelEmptyPair('toggle'); return; }
   let edit;
   if (pending) {
-    const open = styles.map(s => inlineDelimiters[s][0]).join('');
+    const open = styles.map(s => inlineDelimiters[s][0]).join('') + pending.spaces;
     const close = styles.map(s => inlineDelimiters[s][1]).reverse().join('');
     edit = { first: first - pending.left, last: last + pending.right, insert: open + close,
       left: open.length, right: close.length };
@@ -1835,7 +1906,7 @@ function formatInline(id) {
     const position = selectedPosition();
     const step = doc.undoStack.at(-1);
     if (step && step.insert.includes(edit.insert) && doc.text.startsWith(edit.insert, position - edit.left))
-      emptyPair = { styles, field: area(), anchor, caret: position, left: edit.left, right: edit.right, step };
+      rememberEmptyPair(styles, anchor, position, edit.left, edit.right, pending?.spaces);
   }
 }
 
@@ -2209,7 +2280,14 @@ function command(id) {
     case 'source': switchSource(); break;
     case 'undo': case 'redo': {
       const point = doc.history(id === 'redo');
-      if (point != null) { editAt(point); changed(); }
+      if (point == null) break;
+      emptyPair = null;
+      const step = doc.undoStack.at(-1);
+      const state = pendingStyles.get(step);
+      const caret = state ? step.start + state.caret : point;
+      editAt(caret, caret, !!state, id === 'undo' ? doc.redoStack.at(-1)?.paddedColumn : undefined);
+      changed();
+      if (state) rememberEmptyPair(state.styles, step.start + state.anchor, caret, state.left, state.right, state.spaces);
       break;
     }
     case 'cut': case 'copy': case 'copyMarkdown':
@@ -2606,6 +2684,11 @@ function enterCaretHost(host, forward, vertical) {
       };
       return distance(a) <= distance(b) ? a : b;
     }) : cells.at(forward ? 0 : -1);
+    // Going through a source position would lose the column for padded cells.
+    if (!host.hasChildNodes() && cellSource(model, host)?.prefix) {
+      focusTableCell(host);
+      return true;
+    }
   }
   const layout = new CaretLines(host);
   try {
@@ -2750,7 +2833,8 @@ document.addEventListener('keydown', e => {
     return;
   }
   const deleting = e.key === 'Backspace' || e.key === 'Delete';
-  const leavePair = !sourceMode && (e.key === 'Escape' || e.key.startsWith('Arrow') || e.key === 'Tab');
+  const leavePair = !sourceMode && (e.key === 'Escape' || e.key.startsWith('Arrow') ||
+    e.key === 'Tab' || e.key === 'Home' || e.key === 'End');
   if (!readOnly && (deleting || e.key === 'Enter' || leavePair) &&
       !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
       cancelEmptyPair(e.key) && (!leavePair || e.key === 'Escape')) {
@@ -2851,6 +2935,7 @@ document.addEventListener('keydown', e => {
   if (active && e.key === 'Escape') {
     e.preventDefault();
     lastPosition = selectedPosition();
+    if (model.blocks[active.index]?.blank) { editAt(lastPosition); return; }
     redraw();
     paper.focus({ preventScroll: true });
   } else if (!sourceMode && !active && !e.altKey && !e.metaKey && !e.ctrlKey &&
@@ -3033,6 +3118,7 @@ function fitPrintMath() {
 
 let htmlSections;
 async function prepareExport(token, baseUrl, htmlDestination) {
+  cancelEmptyPair('export');
   const outline = htmlDestination && (context.segmented ? (htmlSections ??= htmlOutline(context)) : htmlOutline(context));
   const printed = layout(doc.text, outline ? { ...context, htmlOutline: outline } : context);
   print.replaceChildren(...printed.blocks.map((block, i) => section(block, i, block.html(), true)));
@@ -3129,6 +3215,7 @@ bridge?.addEventListener('message', ({ data }) => {
     case 'saveSnapshot':
     case 'snapshot': {
       syncInput();
+      if (data.type !== 'snapshot') cancelEmptyPair('save');
       let text = doc.text;
       if (active?.rich?.composition) {
         const { rich, start, end } = active;
