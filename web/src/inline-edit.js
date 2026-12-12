@@ -94,10 +94,7 @@ function formatRun(raw, first, last, id) {
       }
       if (first >= nested.inner && last <= nested.insideEnd &&
           !raw.slice(nested.inner, first).trim() && !raw.slice(last, nested.insideEnd).trim()) {
-        let a = span.inner, b = span.insideEnd;
-        if (span.tag === 'CODE' && raw[a] === ' ' && raw[b - 1] === ' ' && raw.slice(a, b).trim()) {
-          a++; b--;
-        }
+        const a = span.inner, b = span.insideEnd;
         return { first: span.first, last: span.last, insert: raw.slice(a, b),
           left: Math.max(0, first - a), right: Math.max(0, b - last) };
       }

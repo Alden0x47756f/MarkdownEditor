@@ -45,6 +45,17 @@ export async function checkLinkActivation(page, send, snapshot) {
   await page.mouse.up();
   assert.equal(await page.evaluate(() => getSelection().toString()), 'laude');
   assert.deepEqual(await opened(), previous);
+  for (const link of [explicit, automatic]) {
+    await load();
+    const label = await link.textContent();
+    const left = await point(link, 0), right = await point(link, label.length);
+    await page.mouse.move(left[0] + 2, left[1]);
+    await page.mouse.down();
+    await page.mouse.move(right[0] - 1, right[1], { steps: 10 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), label);
+    assert.deepEqual(await opened(), previous);
+  }
 
   const url = await automatic.getAttribute('href');
   await automatic.click({modifiers: ['Control']});

@@ -80,6 +80,7 @@ export function inlineRuns(root, raw) {
       } else marker = delimiters[node.tagName]?.find(m => text.startsWith(m, cursor)) || '';
       if (marker) { cursor += marker.length; close = marker; }
       const inner = cursor;
+        let codeBounds;
       let atom = true;
       if (marker && node.tagName === 'CODE' && node.firstChild?.nodeType === Node.TEXT_NODE) {
         // CommonMark code spans normalize line endings and trim a padding
@@ -88,7 +89,7 @@ export function inlineRuns(root, raw) {
         const width = new RegExp('(?<!`)`{' + marker.length + '}(?!`)').exec(source)?.index;
         if (width != null) {
           const body = source.slice(0, width);
-          const positions = [first];
+            const positions = [first];
             const cell = node.closest('td,th');
             let flat = '';
           for (let i = 0; i < body.length;) {
@@ -104,6 +105,7 @@ export function inlineRuns(root, raw) {
           const begin = padded ? 1 : 0;
           if (flat.slice(begin, padded ? -1 : undefined) === node.textContent) {
             const boundaries = positions.slice(begin, begin + node.textContent.length + 1);
+              codeBounds = boundaries;
             found.push({ node: node.firstChild, start: boundaries[0], end: boundaries.at(-1), boundaries });
           }
           while (cursor < text.length && offsets[cursor] < first + width) cursor++;
@@ -141,7 +143,8 @@ export function inlineRuns(root, raw) {
       const insideEnd = cursor;
       if (close === ']') cursor = Math.max(cursor + Number(text[cursor] === ']'), afterLink(text, cursor));
       else if (close && text.slice(cursor, cursor + close.length).toLowerCase() === close) cursor += close.length;
-      const span = { first: offsets[first], inner: offsets[inner], insideEnd: offsets[insideEnd], last: offsets[cursor], atom };
+        const span = { first: offsets[first], inner: codeBounds?.[0] ?? offsets[inner],
+          insideEnd: codeBounds?.at(-1) ?? offsets[insideEnd], last: offsets[cursor], atom };
       spans.set(node, span);
       if (atom && span.first < span.last && node.matches('br,img,eq')) atoms.push(span);
       return;

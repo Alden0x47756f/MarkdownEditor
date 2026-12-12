@@ -10,7 +10,7 @@ import './markdown-preferences.css';
 import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
-import { adjacentGlyph, afterLink, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
+import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
 import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
@@ -1079,13 +1079,22 @@ window.addEventListener('blur', () => paper.classList.remove('ctrl-links'));
 let linkPress, handedOffSelection, localDrag;
 paper.addEventListener('mousedown', e => {
   handedOffSelection = false;
-  linkPress = e.button === 0 && e.target.closest('a[href]') ? { x: e.clientX, y: e.clientY } : null;
+  const link = e.button === 0 && e.target.closest('a[href]');
+  linkPress = link ? { x: e.clientX, y: e.clientY } : null;
   if (linkPress && e.ctrlKey) e.preventDefault(); // Preserve the selection when following a link.
+  if (link && !e.ctrlKey && !e.shiftKey && e.detail === 1) {
+    const point = document.caretRangeFromPoint(e.clientX, e.clientY);
+    if (point?.startOffset === 0 && link.contains(point.startContainer))
+      linkPress.anchor = [point.startContainer, 0];
+  }
   const host = active?.rich?.root ?? active?.input;
   localDrag = e.button === 0 && !e.ctrlKey && !e.shiftKey && !e.defaultPrevented &&
     !editorOptions.revealMarkupOnFocus && !active?.rich?.composition && !composingField &&
     host && host !== paper && host.contains(e.target)
     ? { host, x: e.pageX, y: e.pageY } : null;
+});
+paper.addEventListener('dragstart', event => {
+  if (linkPress?.anchor) event.preventDefault();
 });
 
 // Chromium confines a drag to the focused textarea/contenteditable. Once
@@ -1108,6 +1117,11 @@ function restoredTextPoint(position) {
 }
 
 function extendLocalDrag(event) {
+  // At the leading edge of an anchor Chromium can pin the selection to the
+  // preceding text node. Resume from the actual hit once a drag is evident.
+  if (linkPress?.anchor && !localDrag?.anchor && getSelection().isCollapsed &&
+      Math.hypot(event.clientX - linkPress.x, event.clientY - linkPress.y) > 4)
+    localDrag = { anchor: linkPress.anchor };
   if (!localDrag) return;
   const selection = getSelection();
   if (!localDrag.anchor) {
@@ -1136,7 +1150,7 @@ document.addEventListener('mousemove', e => {
   if (e.buttons & 1) extendLocalDrag(e);
   else localDrag = null;
 });
-window.addEventListener('blur', () => { localDrag = null; });
+window.addEventListener('blur', () => { localDrag = linkPress = null; });
 // A drag can start in a rendered paragraph while an unrelated textarea or
 // paragraph is still the editing host. Give the new selection an input target
 // before Chromium dispatches typing, paste or the first IME composition.
@@ -1144,6 +1158,7 @@ document.addEventListener('mouseup', e => {
   if (e.button === 0) {
     if (localDrag?.anchor) extendLocalDrag(e);
     localDrag = null;
+    if (linkPress) linkPress.anchor = null;
   }
   if (e.button !== 0 || sourceMode || readOnly || editorOptions.revealMarkupOnFocus ||
       composingField || active?.rich?.composition || document.activeElement === area()) return;
@@ -2583,6 +2598,7 @@ function copySelection(event) {
   const selection = window.getSelection();
   const input = area();
   let start, end, html, tableText, partialTable = false;
+  let prefix = '', suffix = '';
   if (selection.rangeCount && !selection.isCollapsed && paper.contains(selection.anchorNode) &&
       paper.contains(selection.focusNode) && document.activeElement !== input) {
     const range = selection.getRangeAt(0);
@@ -2595,8 +2611,10 @@ function copySelection(event) {
       const span = document.createRange();
       span.selectNodeContents(el);
       if (last) span.setStart(node, offset); else span.setEnd(node, offset);
-      if (!span.toString()) return logicalBlock(el)[last ? 'end' : 'start'];
+      let atEdge = !span.toString();
+      const blockEdge = logicalBlock(el)[last ? 'end' : 'start'];
       if (node.nodeType !== Node.TEXT_NODE) {
+        if (atEdge && node === el) return blockEdge;
         let child = node.childNodes[last ? offset - 1 : offset];
         if (child?.nodeType === Node.ELEMENT_NODE) {
           const block = logicalBlock(el);
@@ -2606,26 +2624,35 @@ function copySelection(event) {
         while (child && child.nodeType !== Node.TEXT_NODE) child = last ? child.lastChild : child.firstChild;
         if (child) { node = child; offset = last ? child.length : 0; }
       }
-      let pos = readPosition(node, offset);
-      if (pos == null || node.nodeType !== Node.TEXT_NODE || offset !== (last ? node.length : 0)) return pos;
-      const selected = selection.toString();
-      const markers = { STRONG: ['**', '__'], EM: ['*', '_'], S: ['~~'], MARK: ['=='],
-        SUB: ['~'], SUP: ['^'], CODE: ['\x60'] };
-      for (let inline = node.parentElement; inline !== el && inline; inline = inline.parentElement) {
-        if (!(last ? selected.endsWith(inline.textContent) : selected.startsWith(inline.textContent))) break;
-        if (inline.tagName === 'U') {
-          if (last && doc.text.slice(pos, pos + 4).toLowerCase() === '</u>') pos += 4;
-          if (!last && doc.text.slice(pos - 3, pos).toLowerCase() === '<u>') pos -= 3;
-        } else if (inline.tagName === 'A') {
-          if (last) pos = afterLink(doc.text, pos);
-          else if (doc.text[pos - 1] === '[') pos--;
-        } else {
-          const marker = markers[inline.tagName]?.find(mark => last ? doc.text.startsWith(mark, pos)
-            : doc.text.slice(pos - mark.length, pos) === mark);
-          if (marker) pos += last ? marker.length : -marker.length;
+      const edge = documentSelectionEdge(node, offset, last);
+      if (!edge?.node || edge.root.matches('td,th')) return atEdge ? blockEdge : edge?.position;
+      let pos = edge.position;
+      const other = last ? range.startContainer : range.endContainer;
+      // Reuse the parser's actual markers, including nested HTML, link
+      // destinations and arbitrary backtick lengths with their padding.
+      for (let inline = node.parentElement; inline && inline !== edge.root; inline = inline.parentElement) {
+        if (!inline.matches(editableMarks + ',a')) continue;
+        const mark = inlineSpan(edge.root, edge.raw, inline);
+        if (!mark || mark.first >= mark.inner || mark.last <= mark.insideEnd) continue;
+        if (inline.contains(other)) {
+          const rest = document.createRange();
+          rest.selectNodeContents(inline);
+          if (last) rest.setEnd(other, range.startOffset); else rest.setStart(other, range.endOffset);
+          if (rest.toString() || rest.cloneContents().querySelector('img,br,eq')) {
+            atEdge = false;
+            break; // A substring of a single run should have no unmatched marker.
+          }
+        }
+        if (pos === edge.base + (last ? mark.insideEnd : mark.inner))
+          pos = edge.base + (last ? mark.last : mark.first);
+        else if (!inline.contains(other)) {
+          // The selection crosses a style boundary. Balance only the copy,
+          // without extending the deletion range of a cut operation.
+          if (last) suffix += edge.raw.slice(mark.insideEnd, mark.last);
+          else prefix = edge.raw.slice(mark.first, mark.inner) + prefix;
         }
       }
-      return pos;
+      return atEdge ? blockEdge : pos;
     }
     start = boundary(range.startContainer, range.startOffset, false);
     end = boundary(range.endContainer, range.endOffset, true);
@@ -2667,7 +2694,7 @@ function copySelection(event) {
     [start, end] = logicalLine(doc.text, start);
     if (start === end) return;
   }
-  const raw = doc.text.slice(start, end);
+  const raw = prefix + doc.text.slice(start, end) + suffix;
   let plain = raw;
   if (!sourceMode && !copyingMarkdown && !(active?.fence && !html)) {
     const rendered = document.createElement('div');
@@ -2678,7 +2705,8 @@ function copySelection(event) {
     }
     if (!partialTable) event.clipboardData.setData('text/html', clipboardHtml(rendered.innerHTML));
   }
-  event.clipboardData.setData('text/plain', tableText != null && (copyingMarkdown || editorOptions.copyMarkdown || active?.region?.cell && !html) ? tableText : plain);
+  event.clipboardData.setData('text/plain', tableText != null && (copyingMarkdown || editorOptions.copyMarkdown || active?.region?.cell && !html)
+    ? prefix + tableText + suffix : plain);
   event.preventDefault();
   if (event.type === 'cut' && !readOnly) {
     if (plan) { replaceTableSelection(plan, ''); return; }

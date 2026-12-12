@@ -60,6 +60,28 @@ export async function checkEditorPreferences(page, send, snapshot) {
     });
     assert.equal((await clipboard('copy')).text, copyMarkdown ? '**world**' : 'world');
   }
+  await prefs({ copyLine: false, copyMarkdown: true });
+  for (const [markdown, tag, opening, closing] of [
+    ['\x60\x60a\x60b\x60\x60', 'code', '\x60\x60', '\x60\x60'],
+    ['\x60\x60 \x60a\x60 \x60\x60', 'code', '\x60\x60 ', ' \x60\x60'],
+    ['<b>甲乙丙</b>', 'b', '<b>', '</b>'], ['***甲乙丙***', 'strong', '***', '***'],
+    ['[甲乙丙](path.md)', 'a', '[', '](path.md)']
+  ]) {
+    await load('前 ' + markdown + ' 后');
+    const run = page.locator('#paper ' + tag);
+    await run.evaluate(el => getSelection().setBaseAndExtent(el.firstChild, 0, el.firstChild, 3));
+    assert.equal((await clipboard('copy')).text, markdown);
+    assert.equal((await clipboard('cut')).text, markdown);
+    assert.equal(await snapshot(), '前  后');
+    await command('undo');
+    assert.equal(await snapshot(), '前 ' + markdown + ' 后');
+    if (tag === 'code') continue;
+    await load(markdown + ' 后');
+    await run.evaluate(el => getSelection().setBaseAndExtent(el.firstChild, 0, el.firstChild, 2));
+    assert.equal((await clipboard('copy')).text, '甲乙');
+    await run.evaluate(el => getSelection().setBaseAndExtent(el.firstChild, 1, el.closest('p').lastChild, 2));
+    assert.equal((await clipboard('copy')).text, opening + '乙丙' + closing + ' 后');
+  }
   await prefs({ indent: 4, alignIndent: true }, { headingStyle: 'setext', bulletMarker: '+', orderedStyle: 'one' });
   await load('Heading', true);
   await select(2);
