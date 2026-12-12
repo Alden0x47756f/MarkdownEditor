@@ -268,6 +268,28 @@ def exercise(exe, directory):
             key("KeyS", "s", 83, 2)
             wait_saved(linked, complete)
             print("PASS native mouse selections across part of a table, whole-table deletion, save and byte-exact undo.")
+            key("KeyA", "a", 65, 2)
+            key("Backspace", "Backspace", 8)
+            call("Input.insertText", text="末段")
+            for _ in range(5):
+                key("Enter", "Enter", 13)
+            point = evaluate("""(() => {
+                const box = document.querySelector('#paper > :last-child').getBoundingClientRect();
+                return {x:box.x + box.width / 2, y:box.bottom + 8};
+            })()""")
+            for kind in ("mousePressed", "mouseReleased"):
+                call("Input.dispatchMouseEvent", type=kind, button="left", clickCount=1, **point)
+            key("KeyB", "b", 66, 2)
+            key("KeyS", "s", 83, 2)
+            blank_tail = "末段" + "\r\n" * 5
+            wait_saved(linked, blank_tail.encode())
+            key("KeyB", "b", 66, 2)
+            call("Input.insertText", text="继续")
+            key("KeyB", "b", 66, 2)
+            call("Input.insertText", text="输入")
+            key("KeyS", "s", 83, 2)
+            wait_saved(linked, (blank_tail + "**继续**输入").encode())
+            print("PASS five trailing blank lines, a click below the document, unused Ctrl+B and subsequent styled input.")
             # Let CDP reply before the host closes this WebView and its socket.
             evaluate("setTimeout(() => window.chrome.webview.postMessage({type:'requestCommand',id:'exit'}), 50)")
     finally:

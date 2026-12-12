@@ -104,6 +104,39 @@ export async function checkInlineCaret(page, send, snapshot) {
     await key('Enter');
     await type('后');
     assert.equal(await snapshot(), prefix + ' \r\n后');
+    for (const keys of [['Control+b'], ['Control+i'], ['Control+b', 'Control+i']]) {
+      for (const word of ['字', ' 字', ' 字 ']) {
+        await load('首行');
+        await page.locator('#paper p').click();
+        for (const k of ['End', 'Enter', 'Enter', ...keys]) await key(k);
+        await type(word);
+        for (const c of word) await key('Backspace');
+        assert.equal(await snapshot(), '首行\r\n\r\n', 'remove the whole style while keeping its line');
+        await key('Enter');
+        await type('后');
+        assert.equal(await snapshot(), '首行\r\n\r\n\r\n后');
+      }
+    }
+    for (const [source, style, child] of [
+      ['** 中文 **', 'b', 'i'], ['**中文**', 'b', 'i'],
+      ['__中文__', 'b', 'i'], ['_中文_', 'i'], ['__word__', 'b']
+    ]) {
+      await load('开头\n\n' + source);
+      await page.locator('#paper p').first().click();
+      await key('Control+End');
+      await key('Control+' + style);
+      if (child) await key('Control+' + child);
+      await type('中');
+      if (child) await key('Control+' + child);
+      await key('Control+' + style);
+      await type('x');
+      await key('Escape');
+      const paragraph = page.locator('#paper p').last();
+      const text = source.replace(/[*_]/g, '') + '中';
+      assert.equal(await paragraph.textContent(), text + 'x');
+      assert.deepEqual(await paragraph.locator(style === 'b' ? 'strong' : 'em').allTextContents(), [text]);
+      if (child) assert.equal(await paragraph.locator('em').textContent(), '中');
+    }
     for (const e of [' 空格 ', ' 空格']) {
       await load('');
       await key('Control+i');

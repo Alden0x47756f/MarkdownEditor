@@ -1,5 +1,5 @@
 import { graphemes, inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
-import { expandEmptyMarks, joinInlineEdit, markRanges } from './inline-edit.js';
+import { eraseEmphasisContent, expandEmptyMarks, joinInlineEdit, markRanges } from './inline-edit.js';
 import { encodeCellText } from './table.js';
 import { normalize, rawIndex } from './model.js';
 import { joinCodeSelection } from './code-fence.js';
@@ -186,6 +186,8 @@ export class RenderedEdit {
     }
     if (this.drag && first === this.drag.left.position && last === this.drag.right.position)
       return joinedSelection(this.drag.left, this.drag.right, text, this.raw);
+    const emptied = !text && eraseEmphasisContent(this.raw, first, last);
+    if (emptied) return emptied;
     if (!text && first < last && this.mark) {
       const origin = Number(this.mark.dataset.sourceStart);
       const raw = this.raw.slice(origin);

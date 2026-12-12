@@ -107,6 +107,30 @@ export function expandEmptyMarks(raw, first, last) {
   return { first, last };
 }
 
+// Removing the last non-space glyph can turn a bold run into a horizontal
+// rule. Keep the exact padding and caret, removing only confirmed delimiters.
+export function eraseEmphasisContent(raw, first, last) {
+  if (first >= last) return;
+  let a = first, b = last;
+  while (a && /[ \t\u3000]/.test(raw[a - 1])) a--;
+  while (b < raw.length && /[ \t\u3000]/.test(raw[b])) b++;
+  if (!/[*_]/.test(raw[a - 1]) || !/[*_]/.test(raw[b])) return;
+  const [from, end] = logicalLine(raw, first);
+  if (last >= end) return;
+  let before = '', after = '', start = first, stop = last;
+  for (const span of markRanges(raw.slice(from, end), from)) {
+    if (span.tag !== 'STRONG' && span.tag !== 'EM') continue;
+    if (span.inner > start || span.insideEnd < stop) continue;
+    const left = raw.slice(span.inner, start), right = raw.slice(stop, span.insideEnd);
+    if (/[^ \t\u3000]/.test(left + right)) continue;
+    before = left + before;
+    after += right;
+    start = span.first;
+    stop = span.last;
+  }
+  if (start < first) return { first: start, last: stop, insert: before + after, caret: start + before.length };
+}
+
 // Removing a paragraph break between **one** and **two** would expose
 // four stars. Remove only matching pairs confirmed by the inline parser.
 export function joinInlineRuns(left, right) {

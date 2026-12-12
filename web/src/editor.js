@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
 import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
-import { caretFormatEdge, editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitForBlock, splitMarks } from './inline-edit.js';
+import { caretFormatEdge, editableMarks, eraseEmphasisContent, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitForBlock, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -110,6 +110,7 @@ function notifyOutline(data) {
 let caretFrame;
 function changed() {
   finishInlineEntry();
+  keepExitedEmphasis();
   // The native host needs the dirty flag while typing, and the exact document
   // on save/close. Do not serialize megabytes of Markdown on every keypress.
   send('change', { modified: doc.text !== savedText });
@@ -259,6 +260,17 @@ function syncInput(event, retainLineEndings = false) {
   const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol, caret),
     caret == null ? undefined : region.sourcePosition(caret) - range.start)
     : textareaEdit(raw, input.value, doc.eol, retainLineEndings, caret);
+  if (!sourceMode && !region && !active?.formula && !event?.isComposing &&
+      !delta.insert && event?.inputType?.startsWith('delete')) {
+    const emptied = eraseEmphasisContent(raw, delta.start, delta.end);
+    if (emptied) {
+      doc.replace(range.start + emptied.first, range.start + emptied.last, emptied.insert,
+        emptied.first + emptied.insert.length - emptied.caret);
+      editAt(range.start + emptied.caret);
+      changed();
+      return;
+    }
+  }
   const gap = delta.insert && !(active?.listPart && /^[ \t]/.test(delta.insert)) ? active?.pendingGap || '' : '';
   delta.insert = gap + delta.insert;
   const previousLength = doc.text.length;
@@ -309,7 +321,7 @@ document.addEventListener('compositionend', e => {
   const { start, end, paddedColumn } = composingField;
   composingField = null;
   doc.endComposition(e.data !== '', selectedPosition(true), paddedColumn);
-  if (e.data !== '') finishInlineEntry();
+  if (e.data !== '') { finishInlineEntry(); keepExitedEmphasis(); }
   if (e.data === '') {
     const scroll = source.scrollTop;
     editAt(start, end);
@@ -1841,7 +1853,32 @@ document.addEventListener('click', event => {
   }
 }, true);
 
+// A word character typed directly after _word_ or __word__ can invalidate
+// the closing delimiter. Only repair a style the user explicitly exited.
+// Handwritten underscores in filenames and in source mode stay literal.
+let exitedEmphasis;
+function keepExitedEmphasis() {
+  if (!exitedEmphasis || doc.beforeComposition !== null) return;
+  const { span, prior } = exitedEmphasis;
+  exitedEmphasis = null;
+  const step = doc.undoStack.at(-1);
+  if (step?.start !== span.last || step.removed || doc.undoStack.at(-2) !== prior ||
+      !/^[\p{L}\p{M}\p{N}]/u.test(step.insert)) return;
+  const [from, to] = logicalLine(doc.text, span.last);
+  const matches = text => markRanges(text, from).some(mark =>
+    mark.first === span.first && mark.last === span.last && mark.tag === span.tag);
+  if (matches(doc.text.slice(from, to))) return;
+  const stars = span.tag === 'STRONG' ? '**' : '*';
+  const replacement = stars + doc.text.slice(span.inner, span.insideEnd) + stars;
+  if (!matches(doc.text.slice(from, span.first) + replacement + doc.text.slice(span.last, to))) return;
+  // Fold both delimiter changes into the same undo step as the new text.
+  doc.history(false);
+  doc.replace(span.first, span.last, replacement + step.insert, step.afterCaret);
+  editAt(span.last + step.insert.length - (step.afterCaret || 0));
+}
+
 function formatInline(id) {
+  exitedEmphasis = null;
   const selection = window.getSelection();
   const range = !sourceMode && selection.rangeCount ? selection.getRangeAt(0) : null;
   const field = area();
@@ -1871,6 +1908,12 @@ function formatInline(id) {
     if (edge != null) {
       if (input) input.setSelectionRange(edge, edge);
       else editAt(edge);
+      if (!sourceMode && edge > first && raw[edge - 1] === '_' && (id === 'bold' || id === 'italic')) {
+        const pos = selectedPosition(), [from, to] = logicalLine(doc.text, pos);
+        const span = markRanges(doc.text.slice(from, to), from).find(m =>
+          m.last === pos && m.tag === (id === 'bold' ? 'STRONG' : 'EM'));
+        if (span) exitedEmphasis = { span, prior: doc.undoStack.at(-1) };
+      }
       return;
     }
   }
@@ -2279,6 +2322,7 @@ function command(id) {
     }
     case 'source': switchSource(); break;
     case 'undo': case 'redo': {
+      exitedEmphasis = null;
       const point = doc.history(id === 'redo');
       if (point == null) break;
       emptyPair = null;
@@ -3187,6 +3231,7 @@ bridge?.addEventListener('message', ({ data }) => {
     }
     case 'load':
       emptyPair = null;
+      exitedEmphasis = null;
       viewport?.dispose();
       viewport = null;
       clearTimeout(outlineTimer);

@@ -38,7 +38,7 @@ md.use(sub).use(sup).use(mark);
 // Opening quotes, code and links can sit next to CJK text without a space.
 // Let the regular inline parser own nesting, escaping and link destinations.
 const ideograph = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const doubleStars = new WeakMap();
+const boldRuns = new WeakMap();
 md.inline.ruler.at('emphasis', (state, silent) => {
   const first = state.pos;
   if (!emphasis.tokenize(state, silent)) return false;
@@ -54,28 +54,31 @@ md.inline.ruler.at('emphasis', (state, silent) => {
     if (open) delimiters[i].open = true;
     if (close) delimiters[i].close = true;
   }
-  if (width !== 2) return true;
+  if (width < 2) return true;
 
   // Padded bold can enclose multiple tokens. Pair it before balancing, so
   // in "甲** A **乙** B **丙" the two middle markers don't emphasize 乙.
-  const prior = doubleStars.get(delimiters);
+  const prior = boldRuns.get(delimiters);
   const leftSpace = /[ \t\u3000]$/u.test(before);
   const rightSpace = /^[ \t\u3000]/u.test(after);
   if (prior && (delimiters[start].close || leftSpace)) {
-    doubleStars.delete(delimiters);
+    boldRuns.delete(delimiters);
     if (prior.space || leftSpace) {
       const body = src.slice(prior.pos, first);
       if (body.trim() && !/[\r\n]/.test(body)) {
-        for (let n = 0; n < 2; n++) {
+        // A third adjacent star can start or finish nested italics.
+        for (let n = 0; n < prior.width; n++) {
           delimiters[prior.start + n].open = true;
           delimiters[prior.start + n].close = false;
+        }
+        for (let n = 0; n < width; n++) {
           delimiters[start + n].open = false;
           delimiters[start + n].close = true;
         }
       }
     }
   } else if (delimiters[start].open || rightSpace) {
-    doubleStars.set(delimiters, { start, pos, space: rightSpace });
+    boldRuns.set(delimiters, { start, pos, width, space: rightSpace });
   }
   return true;
 });
