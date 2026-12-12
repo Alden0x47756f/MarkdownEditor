@@ -66,8 +66,68 @@ export async function checkTables(page, send, snapshot) {
   assert.equal(await snapshot(), html);
   await checkTableArrows(page, send, snapshot);
   await checkCellBoundaries(page, send, snapshot);
+  await checkOpenEdges(page, send, snapshot);
   await checkTableTools(page, send, snapshot);
   console.log('Passed sized tables, rich cell editing and navigation, escaped pipes, padded rows, mixed EOL, undo/redo, source and reopen.');
+}
+
+export async function checkOpenEdges(page, send, snapshot) {
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  const command = id => send({ type: 'command', id });
+  const input = page.locator('#paper textarea[aria-label="编辑单元格"]');
+  const base = '甲 | 乙\r\n--- | ---\n丙 | 丁\r\n\r\n后文';
+  for (const [tag, index, item, expected, cut] of [
+    ['th', 0, '甲', '| ', false], ['th', 1, '乙', ' |', true],
+    ['td', 0, '丙', '| ', true], ['td', 1, '丁', ' |', false]
+  ]) {
+    await send({ type: 'load', text: base });
+    await page.locator('#paper ' + tag).nth(index).click();
+    await input.evaluate(el => el.select());
+    if (cut) await input.evaluate(el => {
+      el.dispatchEvent(new ClipboardEvent('cut', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }));
+    });
+    else await page.keyboard.press('Backspace');
+    const cleared = base.replace(item, expected);
+    assert.equal(await snapshot(), cleared);
+    await command('undo');
+    assert.equal(await snapshot(), base);
+    await command('redo');
+    assert.equal(await snapshot(), cleared);
+    await page.keyboard.insertText('中文かな');
+    const rewritten = base.replace(item, index ? '中文かな |' : '| 中文かな');
+    assert.equal(await snapshot(), rewritten);
+    await send({ type: 'load', text: rewritten });
+    assert.equal(await page.locator('#paper ' + tag).nth(index).textContent(), '中文かな');
+  }
+  for (const [value, mode] of [['**甲**', 'text'], ['**甲**', 'markup'], ['**甲**乙', 'drag']]) {
+    const original = '> A | B\n> --- | ---\n> ' + value + ' | 末列';
+    await send({ type: 'load', text: original });
+    const cell = page.locator('#paper td').first();
+    if (mode === 'drag') {
+      const [first, last] = await cell.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const { left, right, top, height } = range.getBoundingClientRect();
+        return [[left + 1, top + height / 2], [right - 1, top + height / 2]];
+      });
+      await page.mouse.move(...first);
+      await page.mouse.down();
+      await page.mouse.move(...last, { steps: 8 });
+      await page.mouse.up();
+    } else if (mode === 'markup') {
+      await cell.locator('strong').click();
+      await cell.locator('.inline-mark-source').evaluate(el => getSelection().selectAllChildren(el));
+    } else {
+      await cell.click();
+      await input.evaluate(el => el.select());
+    }
+    await page.keyboard.press('Delete');
+    const cleared = original.replace(value, '| ');
+    assert.equal(await snapshot(), cleared);
+    await send({ type: 'load', text: cleared });
+    assert.deepEqual(await page.locator('#paper td').allTextContents(), ['', '末列']);
+  }
+  await send({ type: 'preferences', editor: { revealMarkupOnFocus: true } });
 }
 
 export async function checkCellBoundaries(page, send, snapshot) {

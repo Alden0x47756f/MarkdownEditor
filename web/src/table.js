@@ -23,6 +23,10 @@ function fields(model, row) {
     start += value.length + 1;
   }
   const count = bounds.length;
+  // The two outside pipes are optional in a GFM row, until the first or
+  // last field is emptied. Otherwise its separator becomes the outer pipe.
+  if (count && !parsed.leading) bounds[0].openLeft = true;
+  if (count && !parsed.trailing) bounds[count - 1].openRight = true;
   // Short GFM body rows are padded by the renderer. Materialize their missing
   // separators only when a user actually writes in that cell.
   for (let i = count; i < row.cells.length; i++) {
@@ -40,6 +44,14 @@ export function hitTable(model, cell, node, offset) {
 
 export function cellSource(model, cell) {
   return fields(model, cell.parentElement)[cell.cellIndex];
+}
+
+export function emptyCellFrame(model, cell, first, last, delta) {
+  if (!cell) return null;
+  const field = cellSource(model, cell);
+  if (!field || first !== field.start || last !== field.start + field.raw.length + delta ||
+      !(field.openLeft || field.openRight)) return null;
+  return { prefix: field.openLeft ? '| ' : '', suffix: field.openRight ? ' |' : '' };
 }
 
 // A DOM selection has no glyph for the pipes or the alignment row. Only a
@@ -141,6 +153,7 @@ export function cellRegion(model, cell, pos) {
   const literal = hit?.node.parentElement.closest('code');
   const start = field.start + (hit?.start ?? field.raw.length);
   let raw = hit ? field.raw.slice(hit.start, hit.end) : '';
+  const entire = start === field.start && raw === field.raw;
   let points = hit ? hit.boundaries.map(n => n - hit.start) : [0];
   const slot = document.createElement('span');
   slot.className = 'cell-edit';
@@ -164,10 +177,14 @@ export function cellRegion(model, cell, pos) {
       }
       raw = raw.slice(0, a) + encoded.join('') + raw.slice(b);
       points = [...points.slice(0, delta.start + 1), ...added, ...points.slice(delta.end + 1).map(n => n + size - b)];
-      if (field.prefix) {
+      if (entire && !raw.trim() && (field.openLeft || field.openRight)) {
+        if (field.openLeft) field.prefix = '| ';
+        if (field.openRight) field.suffix = ' |';
+      }
+      if (field.prefix || field.suffix) {
         raw = field.prefix + raw + field.suffix;
         points = points.map(n => n + field.prefix.length);
-        field.prefix = '';
+        field.prefix = field.suffix = '';
       }
       this.value = value;
       return raw;

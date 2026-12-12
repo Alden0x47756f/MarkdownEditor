@@ -17,7 +17,7 @@ import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
 import { plainHtml } from './html-export.js';
 import themes from './themes.json';
-import { cellRegion, cellSource, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
+import { cellRegion, cellSource, emptyCellFrame, hitTable, tableCellAt, tableMarkdown, tableSelection, tableCopyEdges, selectedCellText } from './table.js';
 import { TableGrid } from './table-grid.js';
 import { TableTools } from './table-tools.js';
 import './style.css';
@@ -232,14 +232,15 @@ function syncInput(event, retainLineEndings = false) {
   }
   const region = active?.region ?? active?.fence;
   if (region && region.value === input.value) return;
-  if (active?.region && !input.value && raw && event?.inputType?.startsWith('delete') && !event.isComposing) {
+  if (active?.region && !input.value && raw && (active.region.cell || event?.inputType?.startsWith('delete')) && !event?.isComposing) {
     // The editor inside a styled list or cell run contains no delimiters.
     // Delete both sides along with its last character in a single undo step.
     const [line, after] = logicalLine(doc.text, range.start);
     const span = expandEmptyMarks(doc.text.slice(line, after), range.start - line, range.end - line);
     if (line + span.first < range.start) {
-      doc.replace(line + span.first, line + span.last, '');
-      editAt(line + span.first);
+      const frame = emptyCellFrame(model, active.region.cell, line + span.first, line + span.last, active.end - active.originalEnd);
+      doc.replace(line + span.first, line + span.last, frame ? frame.prefix + frame.suffix : '');
+      editAt(line + span.first + (frame?.prefix.length ?? 0));
       changed();
       return;
     }
@@ -417,6 +418,15 @@ function ruleSeparatorAfter(last, insert) {
 
 function replaceRendered(first, last, insert, caret, selectionEnd = caret, forceRender = false) {
   const { start, end, rich, pendingGap = '' } = active;
+  if (active.markCell && !insert.trim()) {
+    const frame = emptyCellFrame(model, active.markCell, start + first, start + last, end - active.originalEnd);
+    if (frame) {
+      insert = frame.prefix + insert + frame.suffix;
+      caret += frame.prefix.length;
+      selectionEnd += frame.prefix.length;
+      forceRender = true;
+    }
+  }
   const gap = insert ? pendingGap : '';
   const suffix = ruleSeparatorAfter(last, insert);
   const committed = doc.replace(start + first, start + last, gap + insert + suffix);
@@ -2718,6 +2728,7 @@ function copySelection(event) {
   if (event.type === 'cut' && !readOnly) {
     if (plan) { replaceTableSelection(plan, ''); return; }
     if (eraseDocumentSelection()) return;
+    if (active?.region?.cell && input?.selectionStart < input?.selectionEnd) { typeSelection(''); return; }
     if (!sourceMode && !editorOptions.revealMarkupOnFocus && !active?.fence && !active?.region && !active?.listPart) {
       editAt(start, end);
       if (active?.rich) { typeSelection(''); return; }
