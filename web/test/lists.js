@@ -48,6 +48,55 @@ export async function checkOrderedLevels(page, send, snapshot) {
   console.log('Passed decimal, Roman and alphabetic markers, promotion after z, insertion before z and exact undo.');
 }
 
+export async function checkListStructure(page, send, snapshot) {
+  const load = (text, source = false) => send({ type: 'load', text, source });
+  const command = id => send({ type: 'command', id });
+  const rows = page.locator('#paper [data-list-part]');
+  for (const [initial, row, key, expected] of [
+    ['8. 甲\r\n9. 乙\n   1. 丙\r   2. 丁\r\n10. 戊', 0, 'Enter',
+      '8. 甲\r\n9. \r\n10. 乙\n    1. 丙\r    2. 丁\r\n11. 戊'],
+    ['8. 甲\n9. 乙\n10. 丙\n    - 丁\n11. 戊', 0, 'Delete', '8. 甲乙\n9. 丙\n   - 丁\n10. 戊'],
+    ['8. 甲\n9. 乙\n10. 丙\n    - 丁\n11. 戊', 2, 'Tab', '8. 甲\n9. 乙\n   1. 丙\n      - 丁\n10. 戊'],
+    ['8. 甲\n9. 乙\n   1. 丙\n      - 丁\n10. 戊', 2, 'Shift+Tab', '8. 甲\n9. 乙\n10. 丙\n    - 丁\n11. 戊'],
+    ['8. 甲\n9. 乙\n   1. 丙\n   2. 丁\n10. 戊', 2, 'Shift+Tab', '8. 甲\n9. 乙\n10. 丙\n    1. 丁\n11. 戊'],
+  ]) {
+    await load(initial);
+    await rows.nth(row).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press(key);
+    assert.equal(await snapshot(), expected, 'renumber with children on ' + key);
+    await command('undo');
+    assert.equal(await snapshot(), initial);
+    await command('redo');
+    assert.equal(await snapshot(), expected);
+    await load(expected);
+    assert.equal(await page.locator('#paper li li').getByText('丁', { exact: true }).count(), 1);
+  }
+  for (const [initial, expected] of [
+    ['- 甲\r\n  - 乙\n    - 丙\r  - 丁\r\n- 戊', '1. 甲\r\n   1. 乙\n      1. 丙\r   2. 丁\r\n2. 戊'],
+    ['> - 甲\r\n>   - 乙\n>     - 丙\r>   - 丁\r\n> - 戊', '> 1. 甲\r\n>    1. 乙\n>       1. 丙\r>    2. 丁\r\n> 2. 戊'],
+    ['- 甲\r\n  续\n\n  第二段\r\n  - 乙\r\n- 丙', '1. 甲\r\n   续\n\n   第二段\r\n   1. 乙\r\n2. 丙'],
+    ['- 父\n  > - 甲\n  >   - 乙\n- 丙', '1. 父\n   > 1. 甲\n   >    1. 乙\n2. 丙'],
+  ]) {
+    await load(initial);
+    await command('selectAll');
+    await command('orderedList');
+    assert.equal(await snapshot(), expected);
+    await load(expected);
+    await command('selectAll');
+    await command('bulletList');
+    assert.equal(await snapshot(), initial);
+  }
+  await load('- 甲\r\n- 乙\n- 丙\r- 丁\r\n- 戊', true);
+  await page.locator('#source').evaluate(el => {
+    el.focus();
+    el.setSelectionRange(0, el.value.indexOf('丁'));
+  });
+  await command('orderedList');
+  assert.equal(await snapshot(), '1. 甲\r\n2. 乙\n3. 丙\r- 丁\r\n- 戊');
+  console.log('Passed marker-width changes, list nesting, quoted continuations and mixed line endings.');
+}
+
 export async function checkEmptyListChildren(page, send, snapshot) {
   const load = (text, options = {}) => send({ type: 'load', text, ...options });
   const paper = page.locator('#paper');
@@ -130,6 +179,7 @@ export async function checkListMargins(page, send, snapshot) {
 
 export async function checkLists(page, send, snapshot) {
   await checkOrderedLevels(page, send, snapshot);
+  await checkListStructure(page, send, snapshot);
   await checkEmptyListChildren(page, send, snapshot);
   const load = (text, options = {}) => send({ type: 'load', text, ...options });
   const cmd = id => send({ type: 'command', id });

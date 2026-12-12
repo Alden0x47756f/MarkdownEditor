@@ -11,7 +11,7 @@ import { CodeFence, fenceWidth } from './code-fence.js';
 import { pageViewport } from './page-viewport.js';
 import { listRowAt, listEnter, leaveListItem, joinListContinuation, joinListSibling, listIndent, ListRun, formatList } from './lists.js';
 import { adjacentGlyph, inlineAt, inlineHit, inlineSpan, resetInlineMap, touchingAtom } from './inline-hit.js';
-import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, markRanges, splitMarks } from './inline-edit.js';
+import { editableMarks, expandEmptyMarks, formatSelection, inlineDelimiters, joinInlineEdit, joinInlineRuns, markRanges, splitMarks } from './inline-edit.js';
 import { joinedSelection, RenderedEdit } from './rendered-edit.js';
 import './lists.css';
 import { exportContext, formulaHtml, htmlOutline, layout } from './markdown.js';
@@ -1769,8 +1769,8 @@ function handleListKey(event) {
   const part = listRowAt(parsed, start);
   if (!part || end > part.end || (sourceMode && start < part.item.bodyStart)) return false;
   if (active?.listPart && (key === 'Backspace' || key === 'Delete')) {
-    const join = joinListContinuation(parsed, part.item, start, key === 'Delete') ??
-      (key === 'Delete' ? joinListSibling(parsed, part.item, start) : null);
+    const join = joinListContinuation(parsed, part.item, start, key === 'Delete', joinInlineRuns) ??
+      (key === 'Delete' ? joinListSibling(parsed, part.item, start, joinInlineRuns) : null);
     if (join) { applyListEdit(join); return true; }
     if (key === 'Delete') return false;
   }

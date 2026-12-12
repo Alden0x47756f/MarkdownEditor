@@ -113,6 +113,8 @@ export async function checkListJoining(page, send, snapshot) {
   }
   for (const [original, result, row = 0] of [
     ['- 甲\n- 乙\n- 丙', '- 甲乙\n- 丙'],
+    ['- **甲**\n- **乙**\n- 丙', '- **甲乙**\n- 丙'],
+    ['> 1. *甲*\r\n>\r\n>    *乙*', '> 1. *甲乙*'],
     ['3. 甲\r\n4. 乙\r\n5. 丙', '3. 甲乙\r\n4. 丙'],
     ['1. 甲\n1. 乙\n1. 丙', '1. 甲乙\n1. 丙'],
     ['> - 甲\n> - **乙**', '> - 甲**乙**'],
