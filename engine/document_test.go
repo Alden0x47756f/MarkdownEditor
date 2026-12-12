@@ -126,6 +126,78 @@ func TestArchivedSelectionSurvivesSaveAndCanBeRestored(t *testing.T) {
 	}
 }
 
+func TestImageMarkersAcrossPiecesAndBuffers(t *testing.T) {
+	for _, marker := range []string{"![", "<iMG"} {
+		for split := 1; split < len(marker); split++ {
+			d, _ := fixture(t, strings.Repeat("x", imageScanBytes-split)+marker[:split])
+			if found, err := d.imageMarkers(); err != nil || found {
+				t.Fatalf("partial %q: %v %v", marker[:split], found, err)
+			}
+			if err := d.edit(d.size, d.size, marker[split:]); err != nil {
+				t.Fatal(err)
+			}
+			r, err := handle(&d, request{Op: "imageMarkers"})
+			if err != nil || r["found"] != true {
+				t.Fatalf("missed %q split at %d: %v %v", marker, split, r, err)
+			}
+		}
+	}
+}
+
+func TestReadArchiveView(t *testing.T) {
+	const first, middle, last = "first!", "[x]\r\n汉😀<iM", "g <IMG"
+	d, _ := fixture(t, first+middle+last)
+	var spans []*archiveSpan
+	var pos int64
+	for _, text := range []string{first, middle, last} {
+		n := int64(len(text))
+		offset, err := d.archiveRange(pos, pos+n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spans = append(spans, &archiveSpan{offset, n})
+		pos += n
+	}
+	if err := d.edit(0, d.size, "new"); err != nil {
+		t.Fatal(err)
+	}
+	for i, span := range spans {
+		// Neither "![" nor "<iMg" straddling two selections is a match.
+		r, err := handle(&d, request{Op: "imageMarkers", Archive: span})
+		if err != nil || r["found"] != (i == 2) {
+			t.Fatalf("record %d: %v %v", i, r, err)
+		}
+	}
+	for _, tc := range []struct {
+		offset, limit, start, end int64
+		text                      string
+	}{
+		{4, 1, 3, 5, "\r\n"}, {9, 1, 8, 12, "😀"}, {12, 1024, 12, 15, "<iM"},
+	} {
+		r, err := handle(&d, request{Op: "read", Archive: spans[1], Offset: tc.offset, Limit: tc.limit})
+		if err != nil || r["start"] != tc.start || r["end"] != tc.end || r["text"] != tc.text || r["eof"] != (tc.end == spans[1].Length) {
+			t.Fatalf("archive offset %d: %v %v", tc.offset, r, err)
+		}
+	}
+	if _, err := handle(&d, request{Op: "read", Archive: spans[1], Offset: spans[1].Length + 1, Limit: 1}); err == nil {
+		t.Fatal("read outside selection")
+	}
+	for _, span := range []archiveSpan{{-1, 1}, {0, -1}, {pos, 1}, {1<<63 - 1, 2}, {2, 1<<63 - 1}} {
+		for _, op := range []string{"read", "imageMarkers"} {
+			if _, err := handle(&d, request{Op: op, Archive: &span, Limit: 1}); err == nil {
+				t.Fatalf("accepted invalid %s range %+v", op, span)
+			}
+		}
+	}
+	if contents(t, d) != "new" || !d.dirty {
+		t.Fatal("read changed the document")
+	}
+	_, err := handle(&d, request{Op: "restore", Offset: spans[1].Offset, Limit: spans[1].Length, End: d.size})
+	if err != nil || contents(t, d) != middle {
+		t.Fatalf("archive not usable after reads: %v", err)
+	}
+}
+
 func TestConflictAndFailedSavePreserveBothVersions(t *testing.T) {
 	d, path := fixture(t, "原件")
 	if err := d.edit(0, 0, "编辑"); err != nil {
@@ -288,6 +360,11 @@ func TestGiBEditSaveDigest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	start = time.Now()
+	if found, err := d.imageMarkers(); err != nil || found {
+		t.Fatalf("1 GiB marker scan: %v %v", found, err)
+	}
+	t.Logf("engine 1 GiB image marker scan: %s", time.Since(start))
 	wanted := sha256.New()
 	var at int64
 	for i, pos := range positions {

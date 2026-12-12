@@ -19,6 +19,7 @@ type request struct {
 	RelaxedHeaders bool
 	NoMathBrackets bool
 	ExpectedTarget *targetVersion
+	Archive        *archiveSpan
 }
 
 type reply map[string]any
@@ -44,9 +45,17 @@ func handle(active **document, req request) (reply, error) {
 		return next.status(), nil
 	case "stat":
 		return d.status(), nil
-	case "read":
-		start, end, text, err := d.read(req.Offset, req.Limit)
-		return reply{"start": start, "end": end, "text": text, "eof": end == d.size}, err
+	case "read", "imageMarkers":
+		view, err := d.readView(req.Archive)
+		if err != nil {
+			return nil, err
+		}
+		if req.Op == "imageMarkers" {
+			found, err := view.imageMarkers()
+			return reply{"found": found}, err
+		}
+		start, end, text, err := view.read(req.Offset, req.Limit)
+		return reply{"start": start, "end": end, "text": text, "eof": end == view.size}, err
 	case "edit":
 		err := d.edit(req.Start, req.End, req.Text)
 		return d.status(), err

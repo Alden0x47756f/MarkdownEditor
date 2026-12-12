@@ -194,6 +194,58 @@ func (d *document) read(offset, limit int64) (int64, int64, string, error) {
 	return start, end, string(buf), nil
 }
 
+type archiveSpan struct{ Offset, Length int64 }
+
+// Borrow the archive handle for this read only. A single piece makes all
+// offsets, UTF-8 alignment and EOF checks relative to the supplied selection.
+func (d *document) readView(span *archiveSpan) (*document, error) {
+	if span == nil {
+		return d, nil
+	}
+	if d.archive == nil || span.Offset < 0 || span.Length < 0 {
+		return nil, errors.New("撤销记录范围无效")
+	}
+	info, err := d.archive.Stat()
+	if err != nil || span.Offset > info.Size()-span.Length {
+		return nil, errors.New("撤销记录范围无效")
+	}
+	p := piece{offset: span.Offset, length: span.Length, end: span.Length}
+	return &document{original: d.archive, size: span.Length, pieces: []piece{p}}, nil
+}
+
+const imageScanBytes = 256 << 10
+
+// This is a cheap prefilter, not a Markdown parser. Keep the longest possible
+// partial marker so a split "![" or "<img" is visible in the next chunk.
+func (d *document) imageMarkers() (bool, error) {
+	buf := make([]byte, min(d.size, imageScanBytes)+3)
+	carry := 0
+	for offset := int64(0); offset < d.size; {
+		n := min(d.size-offset, imageScanBytes)
+		block := buf[:carry+int(n)]
+		if err := d.readAt(block[carry:], offset); err != nil {
+			return false, err
+		}
+		if bytes.Contains(block, []byte("![")) {
+			return true, nil
+		}
+		for rest := block; len(rest) >= 4; {
+			i := bytes.IndexByte(rest, '<')
+			if i < 0 || i+4 > len(rest) {
+				break
+			}
+			rest = rest[i+1:]
+			if rest[0]|0x20 == 'i' && rest[1]|0x20 == 'm' && rest[2]|0x20 == 'g' {
+				return true, nil
+			}
+		}
+		carry = min(3, len(block))
+		copy(buf, block[len(block)-carry:])
+		offset += n
+	}
+	return false, nil
+}
+
 // Adjacent spans of the same source can be represented by one piece.
 func appendPiece(result []piece, p piece) []piece {
 	if p.length == 0 {
