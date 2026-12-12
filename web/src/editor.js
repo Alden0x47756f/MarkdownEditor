@@ -119,12 +119,12 @@ function section(block, index) {
   return el;
 }
 
-function redraw() {
+function redraw(typingPosition) {
   tableTools.clear();
   active?.rich?.dispose();
   active = null;
   const editableGaps = !readOnly && !sourceMode && !editorOptions.revealMarkupOnFocus;
-  model = layout(doc.text, { ...context, windowSyntax, editableGaps });
+  model = layout(doc.text, { ...context, windowSyntax, editableGaps, typingPosition });
   if (editableGaps && doc.text) model.blocks = withBlankLines(model);
   notifyOutline(model);
   source.hidden = !sourceMode;
@@ -180,7 +180,7 @@ function syncInput(event, retainLineEndings = false) {
     let line = 0;
     delta.insert = delta.insert.replace(/\r\n|\r|\n/g, match => endings[line++] ?? match);
   }
-  const gap = delta.insert ? active?.pendingGap || '' : '';
+  const gap = delta.insert && !(active?.listPart && /^[ \t]/.test(delta.insert)) ? active?.pendingGap || '' : '';
   delta.insert = gap + delta.insert;
   if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert)) return;
   if (active) {
@@ -332,7 +332,7 @@ function replaceRendered(first, last, insert, caret, selectionEnd, forceRender =
       && rich.patchText(first, last, insert, doc.text.slice(start, nextEnd))) {
     active.end = nextEnd;
     rich.positions(caret, selectionEnd);
-  } else editAt(lastPosition, start + gap.length + selectionEnd);
+  } else editAt(lastPosition, start + gap.length + selectionEnd, !/[\r\n]/.test(insert));
   if (committed) changed();
 }
 
@@ -571,10 +571,11 @@ function openRuleEdge(index, direction, rule) {
   return true;
 }
 
-function editAt(position, selectionEnd = position) {
+function editAt(position, selectionEnd = position, typing = false) {
   const pos = Math.max(0, Math.min(position, doc.text.length));
   // A click in a freshly rendered document only needs to attach an editing host.
-  if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus) redraw();
+  if (sourceMode || active || model.text !== doc.text || editorOptions.revealMarkupOnFocus)
+    redraw(typing && !editorOptions.revealMarkupOnFocus ? pos : undefined);
   if (sourceMode) {
     setCaret(source, doc.text, pos, selectionEnd);
     return;
@@ -619,8 +620,9 @@ function editAt(position, selectionEnd = position) {
       }
       const formula = el.querySelector(':scope > eqn[data-tex]');
       const body = formula && displayMathBody(doc.text.slice(start, end));
-      if (body && pos >= start + body.first && selectionEnd <= start + body.last) {
-        activateFormula(formula, start + body.first, start + body.last, index, pos, selectionEnd);
+      if (body && (pos === selectionEnd || (pos >= start + body.first && selectionEnd <= start + body.last))) {
+        activateFormula(formula, start + body.first, start + body.last, index,
+          Math.min(pos, start + body.last), Math.min(selectionEnd, start + body.last));
         return;
       }
       activateRendered(start, end, el, pos, selectionEnd, index);
@@ -1271,10 +1273,18 @@ function revealPastedCode(text) {
 
 function enterTypedFence() {
   const input = active?.input;
-  if (!input || active.fence || input.selectionStart !== input.selectionEnd) return false;
+  if (!input || active.fence || active.formula || active.markCell || active.region?.cell) return false;
   const pos = selectedPosition();
+  if (input.selectionStart !== input.selectionEnd) return false;
   if (pos !== doc.text.length && !/[\r\n]/.test(doc.text[pos])) return false;
   const line = input.value.slice(0, input.selectionStart).split('\n').at(-1);
+  if (/^ {0,3}\$\$$/.test(line) && !active.listPart) {
+    const eol = doc.text.slice(pos, pos + 2).match(/^(?:\r\n|\r|\n)/)?.[0] || doc.eol;
+    doc.replace(pos, pos, eol + eol + '$$');
+    editAt(pos + eol.length);
+    changed();
+    return true;
+  }
   if (!/(?:\x60{3,}|~{3,})/.test(line)) return false;
   const parsed = layout(doc.text, context);
   const token = parsed.fences.find(t => t.type === 'fence' && parsed.offsets[t.map[0]] <= pos &&
@@ -1283,7 +1293,7 @@ function enterTypedFence() {
   const fence = new CodeFence(doc.text, parsed.offsets, token);
   const eol = fence.header.eol || doc.eol;
   const firstLine = (token.info.trim() ? '' : fenceLanguage('typed')) + eol + fence.continuation;
-  const close = fence.footer ? '' : eol + fence.continuation + token.markup;
+  const close = fence.footer && (!active.rich || !fence.rows.length) ? '' : eol + fence.continuation + token.markup;
   doc.replace(pos, pos, firstLine + close);
   editAt(pos + firstLine.length);
   changed();
@@ -1373,7 +1383,7 @@ function formatInline(id) {
   }
   const gap = active?.pendingGap || '';
   doc.replace(first, last, gap + replacement);
-  editAt(first + gap.length + caret, first + gap.length + selectionEnd);
+  editAt(first + gap.length + caret, first + gap.length + selectionEnd, !text);
   changed();
 }
 
@@ -1796,16 +1806,34 @@ function backspaceToList(event) {
   return true;
 }
 
+// A single blank-lines section can hold many editable rows. Consume only the
+// one touching the caret, preserving the other lines and their original EOLs.
+function deleteAdjacentBlank(section, forward, caret) {
+  const { start, end } = logicalBlock(section);
+  const raw = doc.text.slice(start, end);
+  const row = forward ? start : start + Math.max(raw.lastIndexOf('\r'), raw.lastIndexOf('\n')) + 1;
+  const [, next] = logicalLine(doc.text, row);
+  const from = next === doc.text.length && !/[\r\n]$/.test(doc.text.slice(row, next))
+    ? contentEnd(doc.text, 0, row) : row;
+  if (doc.replace(from, next, '')) {
+    editAt(forward ? caret : caret - (next - from));
+    changed();
+  }
+  return true;
+}
+
 function moveRenderedEdge(event) {
   const rich = active?.rich;
   if (!rich || active.listPart || active.markCell || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
   const key = event.key;
+  if (key === 'Enter' && enterTypedFence()) return true;
   if (key === 'Enter' && rich.root.matches('.block:has(> :is(h1,h2,h3,h4,h5,h6))') && window.getSelection().isCollapsed) {
     const start = active.start;
     if (selectedPosition() <= start + rich.edge(false)) return insertLineBeforeHeading(start);
   }
   if (key === 'Enter' && active.index >= 0 && !model.blocks[active.index].blank &&
-      rich.root.matches('section.block') && window.getSelection().isCollapsed && selectedPosition() === active.end) {
+      rich.root.matches('section.block') && window.getSelection().isCollapsed &&
+      selectedPosition() >= active.start + rich.edge(true)) {
     // Between rendered blocks one empty source row separates paragraphs. Put
     // a newly requested editable row after it, where it survives a reparse.
     const gap = /^(\r\n|\n|\r)(?:[ \t]*(\r\n|\n|\r))?/.exec(doc.text.slice(active.end));
@@ -1814,6 +1842,15 @@ function moveRenderedEdge(event) {
       const newline = gap[2] || gap[1];
       doc.replace(at, at, gap[2] ? newline : newline + newline);
       editAt(gap[2] ? at : at + newline.length);
+      changed();
+      return true;
+    }
+    // End may land just inside a closing emphasis marker, a link label or
+    // above a Setext underline. Put the break outside the complete syntax.
+    if (selectedPosition() < active.end) {
+      const at = active.end, eol = gap?.[1] || doc.eol;
+      doc.replace(at, at, eol);
+      editAt(at + eol.length);
       changed();
       return true;
     }
@@ -1826,29 +1863,41 @@ function moveRenderedEdge(event) {
   const edge = active.start + rich.edge(next);
   if (next ? point < edge : point > edge) return false;
   const start = active.start, end = active.end;
-  const blocks = layout(doc.text, context).blocks;
-  const sibling = next ? blocks.find(b => b.start > end) : blocks.findLast(b => b.end < start);
-  if (!sibling) {
+  const current = rich.root.closest('section.block');
+  const adjacent = next ? current?.nextElementSibling : current?.previousElementSibling;
+  const sibling = adjacent && logicalBlock(adjacent);
+  if (!sibling || active.index < 0) {
     if (!next && edge > start && /^ {0,3}#{1,6}[ \t]/.test(rich.raw)) formatHeading(0);
     // Keep Backspace/Delete away from invisible delimiters at document edges.
     return true;
   }
   // Never join visible text to the literal rule markers when deleting a
   // paragraph boundary. Backspace from the other side handles the whole row.
-  if (sibling.type === 'hr') return true;
+  if (adjacent.classList.contains('rule-block')) return true;
+  if (adjacent.classList.contains('blank-lines')) return deleteAdjacentBlank(adjacent, next, point);
   const from = next ? end : sibling.end;
   const to = next ? sibling.start : start;
-  // Joining a paragraph directly to a GFM table changes its header or last row.
-  for (const table of paper.querySelectorAll('table')) {
-    const bounds = tableBounds(table);
-    if (!bounds || (next ? bounds.start !== to : bounds.end < from || bounds.end > to ||
-        !/^(?:\r\n|\r|\n)?$/.test(doc.text.slice(from, bounds.end)))) continue;
-    const row = table.rows[next ? 0 : table.rows.length - 1];
-    if (table.hasAttribute('data-table-end')) focusTableCell(row.cells[next ? 0 : row.cells.length - 1], next ? 0 : Infinity);
+  // An invisible reference definition can share the gap between blocks.
+  if (from > to || /\S/.test(doc.text.slice(from, to))) return true;
+  // Only concatenate plain paragraphs, or a paragraph following an ATX
+  // heading. Removing the newline beside a fence, table, list, etc. turns
+  // delimiters into text or silently changes which block owns the next line.
+  const left = next ? current : adjacent, right = next ? adjacent : current;
+  const type = el => model.blocks[Number(el.dataset.index)]?.type;
+  const ordinary = el => el.matches('.blank-lines') ||
+    (type(el) === 'paragraph_open' && !!el.querySelector(':scope > p'));
+  const heading = type(left) === 'heading_open' ? doc.text.slice(logicalBlock(left).start, from) : '';
+  const atx = /^ {0,3}#{1,6}[ \t]/.test(heading) && !/[ \t]#+[ \t]*$/.test(heading);
+  if (!ordinary(right) || !(ordinary(left) || atx)) {
+    if (!next && current.querySelector(':scope > :is(h1,h2,h3,h4,h5,h6)')) formatHeading(0);
+    else {
+      const walker = hostWalker(adjacent);
+      const host = next ? walker.firstChild() : walker.lastChild();
+      if (host) enterCaretHost(host, next, false);
+    }
     return true;
   }
-  // An invisible reference definition can share the gap between blocks.
-  if (/^\s*$/.test(doc.text.slice(from, to)) && doc.replace(from, to, '')) {
+  if (doc.replace(from, to, '')) {
     editAt(from);
     changed();
   }
@@ -2170,7 +2219,7 @@ document.addEventListener('keydown', e => {
   }
   if (sourceCodeKey(e)) { e.preventDefault(); return; }
   if (handleListKey(e)) { e.preventDefault(); return; }
-  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && enterTypedFence()) {
+  if (e.key === 'Enter' && !active?.rich && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && enterTypedFence()) {
     e.preventDefault();
     return;
   }

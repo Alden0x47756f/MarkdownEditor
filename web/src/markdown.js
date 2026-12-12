@@ -32,6 +32,22 @@ const md = new MarkdownIt({ html: true, linkify: true, highlight });
 const esc = md.utils.escapeHtml;
 md.use(sub).use(sup).use(mark);
 
+// A prefix being typed is not necessarily a list or a fence. Keep the
+// incomplete line editable (including empty shortcut pairs with no glyphs)
+// until it becomes unambiguous. Loads, exports and other lines parse normally.
+md.block.ruler.before('table', 'typing_prefix', (state, line, end, silent) => {
+  if (line !== state.env.typingLine || state.level !== 0) return false;
+  const text = state.src.slice(state.bMarks[line], state.eMarks[line]);
+  if (!/^ {0,3}(?:[-+*]|\d{1,9}[.)]|#{1,6}|\*{3,}|-{3,}|_{3,}|\x60{3,}[^\x60]*|~{3,}.*|\[\]\(\)|<u><\/u>)$/.test(text)) return false;
+  if (silent) return true;
+  const token = state.push('typing_prefix', 'p', 0);
+  token.map = [line, line + 1];
+  token.content = text;
+  state.line = line + 1;
+  return true;
+});
+md.renderer.rules.typing_prefix = (tokens, i) => '<p>' + esc(tokens[i].content) + '</p>\n';
+
 // Recover padded pairs left literal by the standard delimiter rules. At this
 // stage escapes, code and link destinations are already separate from text.
 const paddedTags = { '**': 'strong', '__': 'strong', '*': 'em', '_': 'em', '~~': 's', '==': 'mark', '~': 'sub', '^': 'sup' };
@@ -432,6 +448,7 @@ export function layout(text, context = {}) {
   }
   const offsets = lineOffsets(text);
   const env = { sharedReferences: context.sharedReferences };
+  if (context.typingPosition != null) env.typingLine = offsets.findLastIndex(at => at <= context.typingPosition);
   const tokens = parseWindow(text, env, context.windowSyntax);
   const lists = listModel(tokens, text, offsets);
   const outline = [];
