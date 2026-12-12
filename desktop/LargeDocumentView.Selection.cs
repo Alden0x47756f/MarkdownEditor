@@ -116,12 +116,25 @@ internal sealed partial class LargeDocumentView
         return true;
     }
 
-    private void ReplaceWideSelection(string value)
+    // Byte-aligned reads expand a single-byte request to the containing UTF-8
+    // character or CRLF, without materializing the surrounding document.
+    private bool PreviousIsCr(long at) => at > 0 && RangeChunks(at - 1, at).First().EndsWith('\r');
+    private bool NextIsLf(long at) => at < size && RangeChunks(at, at + 1).First().StartsWith('\n');
+
+    private void ReplaceWideSelection(string value, bool raw = false)
     {
         var selection = SelectionBytes();
         Flush();
         long start = selection.Start, end = selection.End;
-        string replacement = page.WithDocumentNewlines(value);
+        string replacement = raw ? value : page.WithDocumentNewlines(value);
+        if (replacement.Length == 0 && PreviousIsCr(start) && NextIsLf(end))
+        {
+            // Include the CR in the archive so undo never splits the new CRLF.
+            start--;
+            replacement = "\r\n";
+        }
+        else replacement = TextWindow.SeparateEndings(replacement,
+            replacement.StartsWith('\n') && PreviousIsCr(start), replacement.EndsWith('\r') && NextIsLf(end));
         long archive = engine.Call(new { op = "archive", start, end }).GetProperty("offset").GetInt64();
         var reply = engine.Call(new { op = "edit", start, end, text = replacement });
         size = reply.GetProperty("size").GetInt64();
@@ -136,6 +149,8 @@ internal sealed partial class LargeDocumentView
         Flush();
         string prefix = page.WithDocumentNewlines(left), suffix = page.WithDocumentNewlines(right);
         long start = selection.Start, end = selection.End, length = end - start;
+        prefix = TextWindow.SeparateEndings(prefix, prefix.StartsWith('\n') && PreviousIsCr(start), prefix.EndsWith('\r') && NextIsLf(start));
+        suffix = TextWindow.SeparateEndings(suffix, suffix.StartsWith('\n') && PreviousIsCr(end), suffix.EndsWith('\r') && NextIsLf(end));
         long offset = engine.Call(new { op = "archive", start, end }).GetProperty("offset").GetInt64();
         var result = engine.Call(new { op = "restore", start, end, offset, limit = length, prefix, suffix });
         size = result.GetProperty("size").GetInt64();

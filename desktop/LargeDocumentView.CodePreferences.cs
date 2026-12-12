@@ -22,18 +22,33 @@ internal sealed partial class LargeDocumentView
             {
                 while (!disposed && generation == fenceGeneration)
                 {
-                    var state = await Task.Run(() => engine.Call(new { op = "previewContext", offset = start, noMathBrackets = !settings.Markdown.MathBrackets }));
-                    if (!state.GetProperty("done").GetBoolean()) continue;
-                    if (!state.TryGetProperty("fence", out var fence)) break;
-                    string mark = fence.GetProperty("marker").GetString() ?? "";
-                    int width = fence.GetProperty("width").GetInt32();
-                    if (mark.Length != 1 || width is < 3 or > 2048) break;
-                    return fence.GetProperty("prefix").GetString() + new string(mark[0], width) + fence.GetProperty("info").GetString() + "\n";
+                    string? prefix = await Task.Run(() => ReadFenceChunk(start));
+                    if (prefix != null) return prefix;
                 }
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException) { }
             return "";
         }
+    }
+
+    private string? ReadFenceChunk(long start)
+    {
+        var state = engine.Call(new { op = "previewContext", offset = start, noMathBrackets = !settings.Markdown.MathBrackets });
+        if (!state.GetProperty("done").GetBoolean()) return null;
+        if (!state.TryGetProperty("fence", out var fence)) return "";
+        string mark = fence.GetProperty("marker").GetString() ?? "";
+        int width = fence.GetProperty("width").GetInt32();
+        if (mark.Length != 1 || width is < 3 or > 2048) return "";
+        return fence.GetProperty("prefix").GetString() + new string(mark[0], width) + fence.GetProperty("info").GetString() + "\n";
+    }
+
+    // A key can arrive before the scroll debounce expires. Try one bounded
+    // read, falling back to normal typing while a longer scan is still busy.
+    private string? CurrentFencePrefix()
+    {
+        if (fencePrefix.IsCompletedSuccessfully) return fencePrefix.Result;
+        try { return ReadFenceChunk(page.Start); }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { return null; }
     }
 
     private bool IndentSelection(bool outdent)
@@ -49,8 +64,7 @@ internal sealed partial class LargeDocumentView
             if (!preceding.EndsWith('\n') && !preceding.EndsWith('\r')) return false;
         }
         var key = outdent ? Keys.Shift | Keys.Tab : Keys.Tab;
-        if (SourceCodeKey(key, wholeLines: true) ||
-            SourceListKeys.Handle(editor, key, settings.Editor, settings.Markdown.OrderedStyle == "one")) return true;
+        if (SourceCodeKey(key, wholeLines: true) || SourceListKey(key)) return true;
         int last = text.IndexOf('\n', end > caret && text[end - 1] == '\n' ? end - 1 : end);
         IndentRows(text, first, last < 0 ? text.Length : last, caret, end, outdent, settings.Editor.Indent);
         return true;
@@ -69,7 +83,7 @@ internal sealed partial class LargeDocumentView
         int last = text.IndexOf('\n', end > caret && text[end-1] == '\n' ? end - 1 : end);
         if (last < 0) last = text.Length;
         if (enter && (caret != end || caret != last || !Regex.IsMatch(text[first..last], @"(?:\x60{3,}|~{3,})[ \t]*$"))) return false;
-        string prefix = fencePrefix.IsCompletedSuccessfully ? fencePrefix.Result : "";
+        if (CurrentFencePrefix() is not string prefix) return false;
         var parsed = SidebarOutlinePreview.Parse(prefix + text);
         var code = parsed.Descendants<FencedCodeBlock>().FirstOrDefault(b => b.Span.Start <= prefix.Length + caret &&
             b.Span.End + 1 >= prefix.Length + end);
@@ -108,23 +122,7 @@ internal sealed partial class LargeDocumentView
             newEnd += Shift(end);
             original += row.Length + 1;
         }
-        int rawStart = page.RawIndex(first);
-        string before = page.Raw[rawStart..page.RawIndex(last)];
-        var endings = Regex.Matches(before, @"\r\n|\r|\n");
-        var after = new System.Text.StringBuilder();
-        for (int i = 0; i < rows.Length; i++) {
-            after.Append(rows[i]);
-            if (i < endings.Count) after.Append(endings[i].Value);
-        }
-        string replacement = after.ToString();
-        if (replacement == before) return;
-        var change = page.ReplaceRaw(rawStart, before, replacement);
-        changing = true;
-        try {
-            editor.Select(first, last - first);
-            editor.SelectedText = string.Join("\n", rows);
-            editor.Select(newStart, newEnd - newStart);
-        } finally { changing = false; }
-        RecordChange(change);
+        string replacement = page.WithOriginalEndings(page.RawRange(first, last), string.Join("\n", rows));
+        ReplaceSourceRange(first, last, replacement, newStart, newEnd - newStart);
     }
 }

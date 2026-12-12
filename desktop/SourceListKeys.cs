@@ -5,7 +5,7 @@ using TextEdit = (int Start, int End, string Value);
 namespace Moji;
 
 // List editing in the native source control only parses its bounded text window.
-internal static partial class SourceListKeys
+internal sealed partial class LargeDocumentView
 {
     [GeneratedRegex(@"\A(?<marker>[-+*]|[0-9]{1,9}[.)])(?:[ \t]+|$)(?<task>\[[ xX]\](?:[ \t]+|$))?")]
     private static partial Regex Marker();
@@ -29,21 +29,23 @@ internal static partial class SourceListKeys
         }
     }
 
-    private static void ApplyEdits(RichTextBox editor, string text, List<TextEdit> edits, int caret, int selection = 0)
+    private void ApplyListEdits(int offset, List<TextEdit> edits, int caret, int selection = 0)
     {
         var buffer = new System.Text.StringBuilder();
-        int start = edits[0].Start, cursor = start;
+        int start = edits[0].Start - offset, cursor = start, rawCursor = page.RawIndex(start);
         foreach (var edit in edits)
         {
-            buffer.Append(text, cursor, edit.Start - cursor).Append(edit.Value);
-            cursor = edit.End;
+            int first = edit.Start - offset, last = edit.End - offset;
+            int rawFirst = page.RawIndex(first - cursor, rawCursor), rawLast = page.RawIndex(last - first, rawFirst);
+            buffer.Append(page.Raw, rawCursor, rawFirst - rawCursor);
+            buffer.Append(page.WithOriginalEndings(page.Raw[rawFirst..rawLast], edit.Value));
+            rawCursor = rawLast;
+            cursor = last;
         }
-        editor.Select(start, cursor - start);
-        editor.SelectedText = buffer.ToString();
-        editor.Select(caret, selection);
+        ReplaceSourceRange(start, cursor, buffer.ToString(), caret - offset, selection);
     }
 
-    private static void InsertItem(RichTextBox editor, string text, ListBlock list, ListItemBlock item,
+    private void InsertItem(int offset, string text, ListBlock list, ListItemBlock item,
         int depth, EditorPreferences options, bool ones)
     {
         bool alphabetic = depth == 3 && list.IsOrdered && list.Parent is ListItemBlock;
@@ -56,7 +58,7 @@ internal static partial class SourceListKeys
         int next = Ordinal(siblings, level) + 1;
         string bullet = siblings.IsOrdered ? (ones ? 1 : next) + symbol[^1].ToString() : symbol;
         string insert = "\n" + text[row..markerStart] + options.Marker(bullet) + (mark.Groups["task"].Success ? "[ ] " : "");
-        int caret = editor.SelectionStart;
+        int caret = offset + editor.SelectionStart;
         var edits = new List<TextEdit> { (caret, caret + editor.SelectionLength, insert) };
         int zIndex = 26 - ((ListItemBlock)list[0]).Order;
         var displaced = alphabetic && level == item && zIndex >= 0 && zIndex < list.Count ? (ListItemBlock)list[zIndex] : null;
@@ -83,15 +85,15 @@ internal static partial class SourceListKeys
             }
             RenumberFollowing(edits, text, parent, 1, ones);
         }
-        ApplyEdits(editor, text, edits, caret + insert.Length);
+        ApplyListEdits(offset, edits, caret + insert.Length);
     }
 
-    public static bool Handle(RichTextBox editor, Keys keys, EditorPreferences options, bool ones)
+    private bool SourceListKey(Keys keys)
     {
         bool enter = (keys & Keys.KeyCode) == Keys.Enter;
         if (keys != Keys.Enter && keys != (Keys.Shift | Keys.Enter) && keys != (Keys.Control | Keys.Enter)
             && keys != Keys.Back && keys != Keys.Tab && keys != (Keys.Shift | Keys.Tab)) return false;
-        string text = editor.Text;
+        string text = TextWindow.Normalize(page.Raw);
         int caret = editor.SelectionStart;
         int lineStart = caret == 0 ? 0 : text.LastIndexOf('\n', caret - 1) + 1;
         int lineEnd = text.IndexOf('\n', caret);
@@ -100,11 +102,21 @@ internal static partial class SourceListKeys
         if (lineEnd == lineStart || !(text[lineStart] is ' ' or '\t' or '-' or '+' or '*' or '>'
             || char.IsAsciiDigit(text[lineStart]))) return false;
 
+        if (CurrentFencePrefix() is not string fence) return false;
+        // Include a fence opened before this window in the parse only. All
+        // offsets handed back to the actual control exclude that prefix.
+        int offset = fence.Length;
+        text = fence + text;
+        caret += offset;
+        lineStart += offset;
+        lineEnd += offset;
+        var options = settings.Editor;
+        bool ones = settings.Markdown.OrderedStyle == "one";
         var parsed = SidebarOutlinePreview.Parse(text);
         var item = parsed.Descendants<ListItemBlock>().LastOrDefault(node =>
             node.Span.Start <= lineEnd && (node.Span.Start >= lineStart || node.Span.End >= lineStart
                 || string.IsNullOrWhiteSpace(text[(node.Span.End + 1)..lineStart])));
-        if (item?.Parent is not ListBlock list) return false;
+        if (item?.Parent is not ListBlock list || item.Span.Start < offset) return false;
         int markerLine = text.LastIndexOf('\n', Math.Max(0, item.Span.Start - 1)) + 1;
         int markerLineEnd = text.IndexOf('\n', item.Span.Start);
         if (markerLineEnd < 0) markerLineEnd = text.Length;
@@ -132,7 +144,7 @@ internal static partial class SourceListKeys
                     int previousStart = previousEnd == 0 ? 0 : text.LastIndexOf('\n', previousEnd - 1) + 1;
                     if (!text.AsSpan(previousStart, previousEnd - previousStart).TrimEnd().SequenceEqual(quotePrefix.AsSpan().TrimEnd()))
                     {
-                        editor.Select(lineStart, lineEnd - lineStart);
+                        editor.Select(lineStart - offset, lineEnd - lineStart);
                         editor.SelectedText = quotePrefix.TrimEnd() + "\n" + continuation;
                         return true;
                     }
@@ -142,7 +154,7 @@ internal static partial class SourceListKeys
             }
             if (enter && !string.IsNullOrWhiteSpace(text[bodyStart..lineEnd]))
             {
-                InsertItem(editor, text, list, item, depth, options, ones);
+                InsertItem(offset, text, list, item, depth, options, ones);
                 return true;
             }
             if (parent == null)
@@ -153,13 +165,13 @@ internal static partial class SourceListKeys
                 if (nextItemTouchesLine)
                 {
                     // A numbered list starting at 2 or higher needs a blank line after the new paragraph.
-                    editor.Select(markerLine, markerLineEnd - markerLine);
+                    editor.Select(markerLine - offset, markerLineEnd - markerLine);
                     editor.SelectedText = before + text[bodyStart..markerLineEnd] + "\n" + quotePrefix.TrimEnd();
-                    editor.Select(markerLine + before.Length, 0);
+                    editor.Select(markerLine - offset + before.Length, 0);
                 }
                 else
                 {
-                    editor.Select(markerLine, bodyStart - markerLine);
+                    editor.Select(markerLine - offset, bodyStart - markerLine);
                     editor.SelectedText = before;
                 }
                 return true;
@@ -237,7 +249,7 @@ internal static partial class SourceListKeys
             else RenumberFollowing(edits, text, parent!, 1, ones);
         }
         int firstLineDelta = lines[0].Length - (lineEnd - lineStart);
-        ApplyEdits(editor, text, edits, Math.Clamp(caret + firstLineDelta, lineStart, lineStart + lines[0].Length), editor.SelectionLength);
+        ApplyListEdits(offset, edits, Math.Clamp(caret + firstLineDelta, lineStart, lineStart + lines[0].Length), editor.SelectionLength);
         return true;
     }
 }

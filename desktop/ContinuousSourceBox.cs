@@ -8,6 +8,9 @@ internal sealed class ContinuousSourceBox : RichTextBox
 {
     private const int WmVScroll = 0x115, WmMouseWheel = 0x20a;
     private const int EmGetScrollPos = 0x4dd, EmSetScrollPos = 0x4de;
+    private const int WmImeStartComposition = 0x10d, WmImeEndComposition = 0x10e;
+    private const int WmImeRequest = 0x288, ImrQueryCharPosition = 6;
+    private bool composing;
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern nint Send(nint hwnd, int message, nint wParam, nint lParam);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
@@ -19,6 +22,20 @@ internal sealed class ContinuousSourceBox : RichTextBox
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == WmImeStartComposition) composing = true;
+        if (m.Msg == WmImeEndComposition) composing = false;
+        // On focus restoration RichEdit scrolls to an offscreen caret even
+        // for a passive IME position query. Keep the native response and the
+        // user's reading position, without interfering with active input.
+        if (m.Msg == WmImeRequest && m.WParam == ImrQueryCharPosition && !composing)
+        {
+            Point before = default, after = default;
+            SendPoint(Handle, EmGetScrollPos, 0, ref before);
+            base.WndProc(ref m);
+            SendPoint(Handle, EmGetScrollPos, 0, ref after);
+            if (before != after) SendPoint(Handle, EmSetScrollPos, 0, ref before);
+            return;
+        }
         if (m.Msg == 0x007B && ContextRequested != null) { // WM_CONTEXTMENU, including Shift+F10
             var packed = (long)m.LParam;
             Point screen = packed == -1 ? PointToScreen(GetPositionFromCharIndex(SelectionStart))

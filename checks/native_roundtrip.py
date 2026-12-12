@@ -1,5 +1,6 @@
 """Check paging, undo/redo and mixed newline preservation through the actual native window."""
 import ctypes
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import tempfile
 import time
 
 import win32gui
+import win32process
 from pywinauto.controls.hwndwrapper import HwndWrapper
 
 from large_window import child, editor_environment, read_control, wait_for, windows
@@ -19,6 +21,144 @@ def save_from_editor(handle, form):
     wait_for(lambda: win32gui.GetWindowText(form).startswith("●"))
     handle.send_keystrokes("^s")
     wait_for(lambda: not win32gui.GetWindowText(form).startswith("●"))
+
+
+@contextmanager
+def native_document(executable, content):
+    with tempfile.TemporaryDirectory(prefix="markdowneditor-native-") as directory:
+        path = Path(directory) / "原文.md"
+        path.write_bytes(content.encode())
+        (path.parent / "settings.json").write_text(json.dumps({"LowMemory": True}), encoding="utf-8")
+        proc = subprocess.Popen([executable, path], env=editor_environment(directory))
+        try:
+            def mounted():
+                for form in windows(proc.pid):
+                    if path.name in win32gui.GetWindowText(form) and (edit := child(form, "richedit")):
+                        return form, edit
+            form, edit = wait_for(mounted)
+            yield path, form, edit, HwndWrapper(edit)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def check_byte_boundaries(executable):
+    special = "甲\0乙\a\u2028\u2029\ufdd0\ufffc\ufffd尾"
+    # Positions in the native editor count UTF-16 units and use one unit per EOL.
+    for original, start, end, key, expected, undo_caret in [
+        (special, 0, 0, "X", "X" + special, 0),
+        ("甲🙂🙂乙", 3, 3, "{BACKSPACE}", "甲🙂乙", 3),
+        ("a\r\n\nb", 1, 2, "{DELETE}", "a\nb", 2),
+        ("A\rB\nC", 2, 3, "{DELETE}", "A\r\n\nC", 3),
+        ("A\nB\rC", 4, 4, "{ENTER}", "A\nB\r\r\nC", 4),
+        ("A\rB\nC", 3, 3, "{ENTER}", "A\rB\r\n\nC", 3),
+    ]:
+        with native_document(executable, original) as (path, form, edit, handle):
+            if original == special:
+                assert read_control(edit).endswith("尾"), "NUL truncated the editor buffer"
+            win32gui.SendMessage(edit, 0xb1, start, end)
+            handle.send_keystrokes(key)
+            for command, target in [("", expected), ("^z", original), ("^y", expected)]:
+                if command:
+                    handle.send_keystrokes(command)
+                save_from_editor(handle, form)
+                actual = path.read_bytes().decode()
+                assert actual == target, (original, command, target, actual)
+                if command == "^z":
+                    pos = win32gui.SendMessage(edit, 0xb0, 0, 0)
+                    assert (pos & 0xffff, pos >> 16) == (undo_caret, undo_caret), (original, pos)
+    print("PASS native Unicode, repeated characters and mixed EOL edits survive save, undo and redo.")
+
+
+def check_wide_boundaries(executable):
+    original = "A\r" + "abc🙂\n" * 11000 + "qqq\nC"
+    with native_document(executable, original) as (path, form, edit, handle):
+        for key, expected in [("{DELETE}", b"A\r\n\nC"), ("{ENTER}", b"A\r\r\n\nC")]:
+            win32gui.SendMessage(edit, 0xb1, 2, 2)
+            for shortcut in ("^+{END}", "+{LEFT}", "+{LEFT}", key):
+                handle.send_keystrokes(shortcut)
+            save_from_editor(handle, form)
+            assert path.read_bytes() == expected, (key, path.read_bytes()[:15])
+            handle.send_keystrokes("^z")
+            save_from_editor(handle, form)
+            assert path.read_bytes() == original.encode()
+            handle.send_keystrokes("^{HOME}")
+            wait_for(lambda: read_control(edit).startswith("A"))
+    print("PASS archived selections preserve both adjacent line breaks and undo boundaries.")
+
+
+def check_format_boundaries(executable):
+    mixed = "甲🙂\n乙\r\n丙\r丁"
+    with native_document(executable, mixed) as (path, form, edit, handle):
+        for key, end, expected in [
+            ("^+q", 4, "> 甲🙂\n乙\r\n丙\r丁"),
+            ("^2", 8, "## 甲🙂\n## 乙\r\n## 丙\r丁"),
+            ("^+]", 8, "- 甲🙂\n- 乙\r\n- 丙\r丁"),
+            ("^+x", 8, "- [ ] 甲🙂\n- [ ] 乙\r\n- [ ] 丙\r丁"),
+            ("^+k", 9, "\n~~~\n" + mixed + "\n~~~\n"),
+            ("^b", 9, "**" + mixed + "**"),
+        ]:
+            win32gui.SendMessage(edit, 0xb1, 0, end)
+            handle.send_keystrokes(key)
+            save_from_editor(handle, form)
+            assert path.read_bytes() == expected.encode(), (key, path.read_bytes())
+            handle.send_keystrokes("^z")
+            save_from_editor(handle, form)
+            assert path.read_bytes() == mixed.encode()
+    items = "1. first\n2. second\r\n3. third\r4. last"
+    with native_document(executable, items) as (path, form, edit, handle):
+        win32gui.SendMessage(edit, 0xb1, 8, 8)
+        handle.send_keystrokes("{ENTER}")
+        save_from_editor(handle, form)
+        assert path.read_bytes() == b"1. first\n2. \n3. second\r\n4. third\r5. last"
+    with native_document(executable, " 甲🙂 ") as (_, _, edit, handle):
+        for shortcut, expected in [("^b", " **甲🙂** "), ("^i", " *甲🙂* "), ("^u", " <u>甲🙂</u> ")]:
+            win32gui.SendMessage(edit, 0xb1, 0, 5)
+            handle.send_keystrokes(shortcut)
+            wait_for(lambda: read_control(edit) == expected)
+            handle.send_keystrokes(shortcut)
+            wait_for(lambda: read_control(edit) == " 甲🙂 ")
+    with native_document(executable, "`word`") as (_, _, edit, handle):
+        win32gui.SendMessage(edit, 0xb1, 0, 6)
+        handle.send_keystrokes("^+`")
+        wait_for(lambda: read_control(edit) == "`` `word` ``")
+        handle.send_keystrokes("^+`")
+        wait_for(lambda: read_control(edit) == "`word`")
+    print("PASS native formatting respects exclusive selection ends and keeps original line separators.")
+
+
+def check_clipped_fence(executable):
+    code = "~~~js\n" + "x=1;\n" * 240 + "- command\n- second\n~~~\n\n- list"
+    with native_document(executable, code) as (path, form, edit, handle):
+        for word, suffix in [("command", "\n"), ("list", "\n- ")]:
+            handle.send_keystrokes("^{END}")
+            wait_for(lambda: read_control(edit).endswith("- list"))
+            text = read_control(edit).replace("\r\n", "\n").replace("\r", "\n")
+            assert "~~~js" not in text
+            pos = text.index(word) + len(word)
+            win32gui.SendMessage(edit, 0xb1, pos, pos)
+            handle.send_keystrokes("{ENTER}")
+            save_from_editor(handle, form)
+            code = code.replace(word, word + suffix)
+            assert path.read_bytes() == code.encode(), (word, path.read_bytes()[-80:])
+    print("PASS list editing respects a code block opened before the native window.")
+
+
+def check_focus_scroll(executable):
+    with native_document(executable, "正文🙂\r\n" * 400) as (_, form, edit, handle):
+        win32gui.SendMessage(edit, 0xb1, 2, 2)
+        win32gui.SendMessage(edit, 0xb6, 0, 65)  # EM_LINESCROLL without moving the caret
+        top = win32gui.SendMessage(edit, 0xce, 0, 0)
+        assert top > 0
+        handle.send_keystrokes("^p")
+        _, pid = win32process.GetWindowThreadProcessId(form)
+        picker = wait_for(lambda: next((h for h in windows(pid) if win32gui.GetWindowText(h) == "快速打开"), None))
+        HwndWrapper(child(picker, ".edit.")).send_keystrokes("{ESC}")
+        wait_for(lambda: not win32gui.IsWindow(picker))
+        time.sleep(0.15)  # IME position requests arrive after WM_SETFOCUS.
+        assert win32gui.SendMessage(edit, 0xce, 0, 0) == top
+        assert win32gui.SendMessage(edit, 0xb0, 0, 0) == (2 << 16) | 2
+    print("PASS restoring focus keeps the viewport and offscreen caret independent.")
 
 
 def check_save_point(executable):
@@ -101,9 +241,14 @@ def check(executable):
             # Standard wheel movement spans several internal buffer edges. Each
             # viewport must continue from the last, without moving the caret.
             def top_row():
-                lines = read_control(edit).splitlines()
-                line = win32gui.SendMessage(edit, 0xce, 0, 0)  # EM_GETFIRSTVISIBLELINE
-                return int(lines[line].split("ROW-")[1][:5])
+                # Native wheel animation can slide the window between these
+                # messages. Match the relative index to the same text buffer.
+                for _ in range(4):
+                    visible = read_control(edit)
+                    line = win32gui.SendMessage(edit, 0xce, 0, 0)  # EM_GETFIRSTVISIBLELINE
+                    if read_control(edit) == visible:
+                        return int(visible.splitlines()[line].split("ROW-")[1][:5])
+                raise AssertionError("Could not read a stable native buffer")
             previous = top_row()
             for _ in range(360):
                 win32gui.SendMessage(edit, 0x20a, (-120 & 0xffff) << 16, 0)
@@ -321,6 +466,11 @@ def check_native_lists(executable):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    check_byte_boundaries(binary)
+    check_wide_boundaries(binary)
+    check_format_boundaries(binary)
+    check_clipped_fence(binary)
+    check_focus_scroll(binary)
     check_save_point(binary)
     check(binary)
     check_format_insertion(binary)

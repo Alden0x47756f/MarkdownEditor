@@ -8,7 +8,7 @@ internal sealed partial class LargeDocumentView
 {
     private bool EnterBeforeSourceHeading(Keys key)
     {
-        if (key != Keys.Enter || editor.SelectionLength != 0 || HasWideSelection || !fencePrefix.IsCompletedSuccessfully) return false;
+        if (key != Keys.Enter || editor.SelectionLength != 0 || HasWideSelection) return false;
         int caret = editor.SelectionStart;
         if (caret == 0) return false;
         string text = editor.Text;
@@ -19,7 +19,7 @@ internal sealed partial class LargeDocumentView
             var preceding = ReadSide(page.Start, true).Text;
             if (!preceding.EndsWith('\n') && !preceding.EndsWith('\r')) return false;
         }
-        string prefix = fencePrefix.Result;
+        if (CurrentFencePrefix() is not string prefix) return false;
         if (!SidebarOutlinePreview.Parse(prefix + text).Descendants<HeadingBlock>().Any(h =>
             !h.IsSetext && h.Span.Start >= prefix.Length + first && h.Span.Start < prefix.Length + caret)) return false;
         editor.Select(first, 0);
@@ -131,6 +131,50 @@ internal sealed partial class LargeDocumentView
         return settings.Editor.PairMarkdown && "*_~\u0060$=".Contains(key) ? key : '\0';
     }
 
+    private void WrapSourceSelection(string id, string left, string right)
+    {
+        int start = editor.SelectionStart, end = start + editor.SelectionLength;
+        if (id is "bold" or "italic" or "underline" or "strike" or "mathInline" or "inlineCode")
+        {
+            var text = page.Display.AsSpan();
+            var body = text[start..end];
+            if (!body.IsWhiteSpace())
+            {
+                start += body.Length - body.TrimStart().Length;
+                end -= body.Length - body.TrimEnd().Length;
+            }
+            if (id == "inlineCode" && end > start && (text[start] == '`' || text[end - 1] == '`'))
+            {
+                left += " ";
+                right = " " + right;
+            }
+            // A repeated shortcut operates on the still-selected content.
+            // Do not mistake the inner stars of bold for italic delimiters.
+            var before = text[..start];
+            var after = text[end..];
+            if (before.EndsWith(left) && after.StartsWith(right) &&
+                (id != "italic" || (before.Length - before.TrimEnd('*').Length) % 2 == 1 &&
+                                   (after.Length - after.TrimStart('*').Length) % 2 == 1) &&
+                (id != "mathInline" || !before.EndsWith("$$") && !after.StartsWith("$$")))
+            {
+                int first = start - left.Length;
+                ReplaceSourceRange(first, end + right.Length, page.RawRange(start, end), first, end - start);
+                return;
+            }
+        }
+        string selected = page.RawRange(start, end);
+        int caret = start + left.Length, count = end - start;
+        if (id == "link" && count > 0)
+        {
+            caret += count + 2;
+            count = 0;
+        }
+        string prefix = page.WithDocumentNewlines(left), suffix = page.WithDocumentNewlines(right);
+        prefix = TextWindow.SeparateEndings(prefix, false, selected.StartsWith('\n'));
+        suffix = TextWindow.SeparateEndings(suffix, selected.EndsWith('\r'), false);
+        ReplaceSourceRange(start, end, prefix + selected + suffix, caret, count);
+    }
+
     void HandlePair(object? sender, KeyPressEventArgs e)
     {
         if (e.Handled || (ModifierKeys & (Keys.Control | Keys.Alt)) != 0) return;
@@ -158,9 +202,7 @@ internal sealed partial class LargeDocumentView
         {
             if (close == '\0' || start == end && (before == '\\' || char.IsLetterOrDigit(after) ||
                 (key == '"' || key == '\'') && char.IsLetterOrDigit(before))) return;
-            string selected = editor.SelectedText;
-            editor.SelectedText = key + selected + close;
-            editor.Select(start + 1, selected.Length);
+            WrapSourceSelection("pair", key.ToString(), close.ToString());
         }
         e.Handled = true;
     }

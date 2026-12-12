@@ -112,8 +112,7 @@ internal sealed partial class LargeDocumentView : UserControl
                     Keys.Up or Keys.PageUp or Keys.Left or Keys.Back or Keys.Home => -1, _ => 0
                 };
                 if (direction != 0) ScrollSource(direction);
-                if (EnterBeforeSourceHeading(e.KeyData) || SourceCodeKey(e.KeyData) ||
-                    SourceListKeys.Handle(editor, e.KeyData, settings.Editor, settings.Markdown.OrderedStyle == "one"))
+                if (EnterBeforeSourceHeading(e.KeyData) || SourceCodeKey(e.KeyData) || SourceListKey(e.KeyData))
                     e.SuppressKeyPress = true;
             }
         };
@@ -196,7 +195,7 @@ internal sealed partial class LargeDocumentView : UserControl
     private void Apply(string value)
     {
         if (parkedSelection is { } selection && selection.End > selection.Start && ReplaceVisibleSelection(value)) return;
-        RecordChange(page.Update(value));
+        RecordChange(page.Update(value, editor.SelectionStart));
     }
 
     private void RecordChange(TextWindow.Change? change, bool buffered = true)
@@ -485,6 +484,27 @@ internal sealed partial class LargeDocumentView : UserControl
         editor.Focus();
     }
 
+    // Programmatic edits already know their source range. Record it directly
+    // instead of inferring it from RichEdit's normalized, sometimes lossy text.
+    private void ReplaceSourceRange(int first, int last, string raw, int caret, int selection = 0)
+    {
+        int start = page.RawIndex(first);
+        string before = page.Raw[start..page.RawIndex(last)];
+        if (before != raw)
+        {
+            changing = true;
+            try
+            {
+                editor.Select(first, last - first);
+                editor.SelectedText = TextWindow.ToDisplay(raw);
+            }
+            finally { changing = false; }
+            RecordChange(page.ReplaceRaw(start, before, raw));
+        }
+        editor.Select(caret, selection);
+        editor.Focus();
+    }
+
     public void InsertImage(string url)
     {
         if (preview != null) ClosePreview();
@@ -572,7 +592,7 @@ internal sealed partial class LargeDocumentView : UserControl
                 }
                 else if (id == "cut") editor.Cut(); else editor.Copy();
                 return true;
-            case "paste": if (Clipboard.ContainsText()) InsertText(Clipboard.GetText()); return true;
+            case "paste": if (Clipboard.ContainsText() && Clipboard.GetText() is { Length: > 0 } plain) InsertText(plain); return true;
         }
         // Insertion after a selection does not require copying its text.
         if (id is "toc" or "hr")
@@ -607,30 +627,28 @@ internal sealed partial class LargeDocumentView : UserControl
         if (delimiters is { } pair)
         {
             if (HasWideSelection) { WrapWideSelection(id, pair.Before, pair.After); return true; }
-            string selected = editor.SelectedText;
-            int contentStart = editor.SelectionStart + pair.Before.Length;
-            InsertText(pair.Before + selected + pair.After);
-            if (id == "link" && selected.Length > 0) editor.Select(contentStart + selected.Length + 2, 0);
-            else editor.Select(contentStart, selected.Length);
+            WrapSourceSelection(id, pair.Before, pair.After);
             return true;
         }
         if (id is not ("paragraph" or "headingUp" or "headingDown" or "quote" or "bulletList" or "orderedList" or "taskList" or ['h', >= '1' and <= '6'])) return false;
         if (HasWideSelection)
         {
-            string selection = TextWindow.Normalize(SelectedSource());
-            int start = 0, stop = selection.Length;
-            InsertText(FormatParagraphs(id, ParagraphSelection(selection, id, ref start, ref stop)));
+            string raw = SelectedSource(), selection = TextWindow.Normalize(raw);
+            int start = 0, stop = selection.EndsWith('\n') ? selection.Length - 1 : selection.Length;
+            string result = FormatParagraphs(id, ParagraphSelection(selection, id, ref start, ref stop));
+            ReplaceWideSelection(page.WithOriginalEndings(raw, result + selection[stop..]), raw: true);
             return true;
         }
-        var source = editor.Text;
+        var source = TextWindow.Normalize(page.Raw);
         int first = editor.SelectionStart == 0 ? 0 : source.LastIndexOf('\n', editor.SelectionStart - 1) + 1;
-        int last = source.IndexOf('\n', editor.SelectionStart + editor.SelectionLength);
+        int end = editor.SelectionStart + editor.SelectionLength;
+        int last = source.IndexOf('\n', editor.SelectionLength > 0 && source[end - 1] == '\n' ? end - 1 : end);
         if (last < 0) last = source.Length;
         string original = ParagraphSelection(source, id, ref first, ref last);
-        editor.Select(first, last - first);
         string formatted = FormatParagraphs(id, original);
-        InsertText(formatted);
-        if (id is "h1" or "h2" && settings.Markdown.HeadingStyle == "setext") editor.Select(first + formatted.Length - 4, 0);
+        int caret = first + formatted.Length;
+        if (id is "h1" or "h2" && settings.Markdown.HeadingStyle == "setext") caret -= 4;
+        ReplaceSourceRange(first, last, page.WithOriginalEndings(page.RawRange(first, last), formatted), caret);
         return true;
     }
 
