@@ -1,4 +1,4 @@
-import { normalize } from './model.js';
+import { contentEnd, normalize } from './model.js';
 
 const ending = /\r\n$|[\r\n]$/;
 const closeLine = /^ {0,3}(\x60+|~+)[ \t]*$/;
@@ -9,6 +9,41 @@ export function fenceWidth(value, marker = '\x60', width = 3) {
     if (run?.[0] === marker) width = Math.max(width, run.length + 1);
   }
   return width;
+}
+
+// A drag can bisect a code block while selecting its opening or closing
+// delimiter. Rebuild the surviving rows with their own language, indentation
+// and line endings. Never let an unmatched fence swallow the following blocks.
+export function joinCodeSelection(left, right, edit, raw) {
+  let { first, last, insert, caret } = edit;
+  const eol = raw.slice(first, last).match(/\r\n|\n|\r/)?.[0] || '\n';
+  if (left.code) {
+    const { index, makeFence } = left.code;
+    first = left.base;
+    if (index) {
+      const fence = makeFence();
+      const value = fence.value.slice(0, index) + normalize(insert.slice(0, caret - edit.first));
+      const tail = insert.slice(caret - edit.first);
+      insert = fence.rewrite(value, eol).replace(ending, '');
+      caret = first + fence.sourcePosition(value.length) - fence.start;
+      if (!right.code && (tail || (last < raw.length && !/[\r\n]/.test(raw[last])))) {
+        const from = Math.max(raw.lastIndexOf('\n', last - 1), raw.lastIndexOf('\r', last - 1)) + 1;
+        const prefix = raw.slice(from, last).match(/^(?: {0,3}>[ \t]?)*(?:[ \t]*(?:#{1,6}|[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?/)[0];
+        insert += eol + prefix + tail;
+      }
+    } else caret = first + caret - edit.first;
+  }
+  if (right.code) {
+    const { index, makeFence } = right.code;
+    const fence = makeFence();
+    last = contentEnd(raw, right.base, right.base + fence.end - fence.start);
+    if (index < fence.value.length) {
+      const before = insert.at(-1) || raw[first - 1];
+      if (before && !ending.test(before)) insert += fence.indented ? eol + eol : eol;
+      insert += fence.rewrite(fence.value.slice(index), eol).replace(ending, '');
+    }
+  }
+  return { first, last, insert, caret };
 }
 
 // markdown-it's content has already removed list, quote and fence indentation.

@@ -71,9 +71,36 @@ export async function checkSelectionDeletion(page, send, snapshot) {
   assert.equal(await snapshot(), '前文  后文');
   console.log('Passed forward/reverse list selections, cross-block cut and deletion, formatting boundaries, caret and undo.');
   await checkLocalDrag(page, send, snapshot, point, drag);
+  await checkCodeEdges(page, send, snapshot, point, drag);
   await checkSelectionReplacement(page, send, snapshot, point, drag);
   await checkTableSelectionDeletion(page, send, snapshot, point, drag);
   await page.setViewportSize({width: 1100, height: 800});
+}
+
+async function checkCodeEdges(page, send, snapshot, point, drag) {
+  const sample = '前文内容\r\n\r\n~~~~js\r\nABCDE\r\nFGHIJ\r\n~~~~\r\n\r\n后文内容\r\n\r\n## 末尾';
+  for (const [a, b, expected] of [
+    [['ABCDE', 2], ['后文内容', 2], '前文内容\r\n\r\n~~~~js\r\nAB@\r\n~~~~\r\n内容\r\n\r\n## 末尾'],
+    [['前文内容', 2], ['ABCDE', 2], '前文@\r\n~~~~js\r\nCDE\r\nFGHIJ\r\n~~~~\r\n\r\n后文内容\r\n\r\n## 末尾'],
+    [['ABCDE', 0], ['后文内容', 2], '前文内容\r\n\r\n@内容\r\n\r\n## 末尾'],
+    [['前文内容', 2], ['FGHIJ', 5], '前文@\r\n\r\n后文内容\r\n\r\n## 末尾']
+  ]) {
+    for (const input of ['', '补']) {
+      await send({ type: 'load', text: sample });
+      const start = await point(...a), end = await point(...b);
+      if (input) {
+        await drag(end, start);
+        await page.keyboard.insertText(input);
+      } else {
+        await drag(start, end);
+        await page.keyboard.press('Backspace');
+      }
+      assert.equal(await snapshot(), expected.replace('@', input));
+      assert.equal(await page.locator('#paper h2').innerText(), '末尾');
+      await send({ type: 'command', id: 'undo' });
+      assert.equal(await snapshot(), sample);
+    }
+  }
 }
 
 async function checkLocalDrag(page, send, snapshot, point, drag) {

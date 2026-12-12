@@ -1,10 +1,11 @@
 import { inlineAt, inlineHit, inlineSpan, resetInlineMap } from './inline-hit.js';
 import { expandEmptyMarks } from './inline-edit.js';
 import { normalize, rawIndex } from './model.js';
+import { joinCodeSelection } from './code-fence.js';
 
 // Preserve the original delimiters on surviving text even when the selection
 // joins runs from different list items, table cells or paragraphs.
-export function joinedSelection(left, right, text) {
+export function joinedSelection(left, right, text, raw) {
   let first = left.position, last = right.position, closing = '', opening = '';
   for (let node = left.node?.parentElement; node && node !== left.root; node = node.parentElement) {
     const span = inlineSpan(left.root, left.raw, node);
@@ -33,7 +34,10 @@ export function joinedSelection(left, right, text) {
     text = text.slice(0, lineBreak) + closing + text.slice(lineBreak);
     closing = '';
   }
-  return { first, last, insert: text + closing + opening, caret: first + text.length };
+  const edit = { first, last, insert: text + closing + opening, caret: first + text.length };
+  if (left.root !== right.root && (left.code || right.code))
+    return joinCodeSelection(left, right, edit, raw);
+  return edit;
 }
 
 // Markdown offsets are authoritative. A DOM range has no place for some offsets
@@ -158,7 +162,7 @@ export class RenderedEdit {
   // (including link destinations and HTML tags) from the original document.
   replacement(first, last, text) {
     if (this.drag && first === this.drag.left.position && last === this.drag.right.position)
-      return joinedSelection(this.drag.left, this.drag.right, text);
+      return joinedSelection(this.drag.left, this.drag.right, text, this.raw);
     if (!text && first < last && this.mark) {
       const origin = Number(this.mark.dataset.sourceStart);
       const raw = this.raw.slice(origin);

@@ -876,6 +876,20 @@ function logicalBlock(el) {
   return { start: b.start + shift, end: b.end + shift };
 }
 
+function codeSelectionEdge(pre, node, offset) {
+  const token = model.fences.find(t => t.map[0] === Number(pre.dataset.fence));
+  const { text, offsets } = model;
+  const makeFence = () => new CodeFence(text, offsets, token);
+  const region = makeFence();
+  const range = document.createRange();
+  range.selectNodeContents(pre);
+  range.setEnd(node, offset);
+  const index = Math.min(range.toString().length, region.value.length);
+  const shift = active && region.start >= active.originalEnd ? active.end - active.originalEnd : 0;
+  return { position: region.sourcePosition(index) + shift, base: region.start + shift,
+    root: pre, node: null, code: { index, makeFence } };
+}
+
 function readPosition(node, offset) {
   if (!node) return null;
   if (active?.rich?.root !== paper && active?.rich?.root.contains(node)) {
@@ -904,13 +918,7 @@ function readPosition(node, offset) {
   }
   const pre = (node.nodeType === 1 ? node : node.parentElement)?.closest('pre[data-fence]');
   if (pre && !pre.contains(active?.input ?? null)) {
-    const token = model.fences.find(t => t.map[0] === Number(pre.dataset.fence));
-    const range = document.createRange();
-    range.selectNodeContents(pre);
-    range.setEnd(node, offset);
-    const shift = active && model.offsets[token.map[0]] >= active.originalEnd ? active.end - active.originalEnd : 0;
-    const region = new CodeFence(model.text, model.offsets, token);
-    return region.sourcePosition(range.toString().length) + shift;
+    return codeSelectionEdge(pre, node, offset).position;
   }
   const raw = doc.text.slice(block.start, block.end);
   const matched = inlineHit(el, raw, node, offset);
@@ -947,6 +955,8 @@ function documentSelectionEdge(node, offset, last) {
   const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
   const block = element.closest('section.block');
   if (!block || element.closest('input,textarea,.table-tools,.table-actions')) return null;
+  const pre = element.closest('pre[data-fence]');
+  if (pre && !pre.contains(active?.input ?? null)) return codeSelectionEdge(pre, node, offset);
   const position = readPosition(node, offset);
   if (position == null) return null;
   const list = element.closest('[data-list-part]');
@@ -1005,7 +1015,7 @@ function replaceTableSelection(plan, text) {
     const eol = doc.text.slice(left.position, right.position).match(/\r\n|\r|\n/)?.[0] || doc.eol;
     text = normalize(text).replace(/\n/g, eol);
   }
-  const edit = joinedSelection(left, right, text);
+  const edit = joinedSelection(left, right, text, doc.text);
   if (doc.replace(edit.first, edit.last, edit.insert)) {
     editAt(edit.caret);
     changed();
@@ -1035,7 +1045,7 @@ function eraseDocumentSelection() {
   const left = documentSelectionEdge(range.startContainer, range.startOffset, false);
   const right = documentSelectionEdge(range.endContainer, range.endOffset, true);
   if (!left || !right || left.position >= right.position) return false;
-  const edit = joinedSelection(left, right, '');
+  const edit = joinedSelection(left, right, '', doc.text);
   if (doc.replace(edit.first, edit.last, edit.insert)) {
     editAt(edit.caret);
     changed();
