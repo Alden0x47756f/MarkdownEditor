@@ -24,7 +24,53 @@ internal static partial class ImageReferences
     public readonly record struct PathChange(int Start,int End,string Insert);
     public readonly record struct HistoryChange(bool Undo,int Depth,int Start,int End,string Insert);
 
-    static PathChange[] FindChanges(string text,string previousDirectory,string nextDirectory)
+    // Reference-style images can be separated from their definitions by
+    // many segments. Keep only the labels, never the large document itself.
+    internal sealed class SegmentCheck(string from, string to)
+    {
+        readonly HashSet<string> labels = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> local = new(StringComparer.OrdinalIgnoreCase);
+        const int maxLabels = 4096;
+
+        public bool HasRelativeImage(string text)
+        {
+            bool hasImage = text.Contains("![") || text.Contains("<img", StringComparison.OrdinalIgnoreCase);
+            if (hasImage && FindChanges(text, from, to).Any(edit =>
+                !text.AsSpan(edit.Start, edit.End - edit.Start).SequenceEqual(edit.Insert))) return true;
+            if (!hasImage && !text.Contains("]:")) return false;
+            // Give unresolved image references a temporary definition. Only
+            // Markdig can tell whether the syntax was a real image or code.
+            var extra = new StringBuilder();
+            for (int at = text.IndexOf("![", StringComparison.Ordinal); at >= 0;
+                 at = text.IndexOf("![", at + 2, StringComparison.Ordinal))
+            {
+                var slice = new StringSlice(text, at + 1, text.Length - 1);
+                if (!LinkHelper.TryParseLabel(ref slice, out var label) || slice.CurrentChar == '(') continue;
+                if (slice.CurrentChar == '[' && LinkHelper.TryParseLabel(ref slice, out var id) && !string.IsNullOrEmpty(id))
+                    label = id;
+                if (!string.IsNullOrEmpty(label)) extra.Append("\n\n[").Append(label).Append("]: local.png");
+            }
+            if (extra.Length == 0 && !text.Contains("]:")) return false;
+            foreach (var node in Markdown.Parse(text + extra, Pipeline).Descendants())
+            {
+                if (node is LinkInline { IsImage: true, Reference: { Label: { } label } reference } &&
+                    reference.Span.Start >= text.Length)
+                {
+                    if (local.Contains(label)) return true;
+                    if (labels.Count < maxLabels) labels.Add(label);
+                }
+                if (node is LinkReferenceDefinition { Label: { } name, Url: { Length: > 0 } url } definition &&
+                    definition.Span.Start < text.Length && RelativeUrl(url, from, to) is { } moved && moved != url)
+                {
+                    if (labels.Contains(name)) return true;
+                    if (local.Count < maxLabels) local.Add(name);
+                }
+            }
+            return labels.Count > 0 && local.Count > 0 && (labels.Count >= maxLabels || local.Count >= maxLabels);
+        }
+    }
+
+    internal static PathChange[] FindChanges(string text,string previousDirectory,string nextDirectory)
     {
         var edits=new Dictionary<(int Start,int Length),string>();
         var definitions=new HashSet<LinkReferenceDefinition>();

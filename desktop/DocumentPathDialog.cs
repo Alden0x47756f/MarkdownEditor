@@ -2,6 +2,24 @@ namespace Moji;
 
 internal enum PathPurpose { Open, Save, Folder }
 
+// Record the version the user agreed to replace, not the one that happens to
+// exist after the document or a long export has been prepared.
+internal readonly record struct OutputVersion(bool Exists, long Size = 0, long WriteTicks = 0)
+{
+    internal static OutputVersion Capture(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? new(true, file.Length, file.LastWriteTimeUtc.ToFileTimeUtc()) : default;
+    }
+
+    internal void Publish(string temporary, string path)
+    {
+        if (this != Capture(path))
+            throw new IOException("导出期间目标文件已发生变化，为避免覆盖，请重新选择保存位置。");
+        File.Move(temporary, path, Exists);
+    }
+}
+
 internal sealed class DocumentPathDialog : EditorDialog
 {
     readonly PathPurpose purpose;
@@ -19,6 +37,7 @@ internal sealed class DocumentPathDialog : EditorDialog
     string directory;
     CancellationTokenSource? loading;
     internal string SelectedPath { get; private set; } = "";
+    OutputVersion selectedVersion;
 
     DocumentPathDialog(IWin32Window owner, ThemePalette colors, string title, PathPurpose purpose,
         string start, string fileName, string filters, string extension) : base(owner, title, colors, new Size(568, 405))
@@ -137,6 +156,15 @@ internal sealed class DocumentPathDialog : EditorDialog
         return dialog.ShowDialog(owner) == DialogResult.OK ? dialog.SelectedPath : null;
     }
 
+    internal static string? PickSave(IWin32Window owner, ThemePalette colors, string title,
+        string start, string fileName, string filters, string extension, out OutputVersion version)
+    {
+        using var dialog = new DocumentPathDialog(owner, colors, title, PathPurpose.Save, start, fileName, filters, extension);
+        var result = dialog.ShowDialog(owner);
+        version = dialog.selectedVersion;
+        return result == DialogResult.OK ? dialog.SelectedPath : null;
+    }
+
     (string Name, bool Folder)? Selected() => entries.SelectedIndices.Count > 0 && entries.SelectedIndices[0] < rows.Count
         ? rows[entries.SelectedIndices[0]] : null;
     void ActivateSelected()
@@ -216,7 +244,8 @@ internal sealed class DocumentPathDialog : EditorDialog
                 if (Path.GetFileName(path).IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || !Directory.Exists(Path.GetDirectoryName(path))) {
                     feedback.Text = "请检查文件名和所在目录。"; return;
                 }
-                if (File.Exists(path) && Ask(this, Colors, "替换文件", $"「{Path.GetFileName(path)}」已存在，替换该文件？",
+                selectedVersion = OutputVersion.Capture(path);
+                if (selectedVersion.Exists && Ask(this, Colors, "替换文件", $"「{Path.GetFileName(path)}」已存在，替换该文件？",
                     ("替换", DialogResult.Yes), ("取消", DialogResult.Cancel)) != DialogResult.Yes) return;
             }
             Finish(path);

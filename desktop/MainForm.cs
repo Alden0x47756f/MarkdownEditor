@@ -7,7 +7,7 @@ namespace Moji;
 
 internal sealed partial class MainForm : Form
 {
-    const long LargeThreshold=8L*1024*1024;
+    internal const long LargeThreshold=8L*1024*1024;
     const string DocumentFilter="Markdown 与文本文件|*.md;*.markdown;*.mdown;*.txt|所有文件|*.*";
     readonly AppSettings settings=AppSettings.Read();
     readonly Dictionary<Keys,string> keyBindings=[];
@@ -269,11 +269,13 @@ internal sealed partial class MainForm : Form
     async Task<bool> Save(bool pick)
     {
         string target=currentPath;
+        OutputVersion? expectedTarget=null;
         if(pick || string.IsNullOrEmpty(target)) {
-            string? path = DocumentPathDialog.Pick(this, palette, "另存为", PathPurpose.Save, BaseDirectory,
-                NameOfDocument(), "Markdown 文件|*.md|所有文件|*.*", "md");
+            string? path = DocumentPathDialog.PickSave(this, palette, "另存为", BaseDirectory,
+                NameOfDocument(), "Markdown 文件|*.md|所有文件|*.*", "md", out var version);
             if (path == null) return false;
             target = path;
+            expectedTarget = version;
         }
         // Freeze the active editor while taking its final snapshot and committing the file.
         panes.Enabled=false;
@@ -282,9 +284,10 @@ internal sealed partial class MainForm : Form
             string textToSave="";
             ImageReferences.PathChange[] imageChanges=[];
             ImageReferences.HistoryChange[] historyChanges=[];
+            LargeDocumentView.ImageMove? imageMove=null;
+            string previous=BaseDirectory,destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
+            bool moving=previous.Length>0 && !string.Equals(previous,destination,StringComparison.OrdinalIgnoreCase);
             if(large==null){
-                string previous=BaseDirectory,destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
-                bool moving=previous.Length>0 && !string.Equals(previous,destination,StringComparison.OrdinalIgnoreCase);
                 var snapshot=await ReadSnapshot(moving ? "moveSnapshot" : "saveSnapshot");
                 textToSave=snapshot.Text;
                 if(moving) {
@@ -295,10 +298,19 @@ internal sealed partial class MainForm : Form
                     engine.Call(new{op="edit",start=0,end=Encoding.UTF8.GetByteCount(engineText),text=textToSave});
                     engineText=textToSave;
                 }
+            } else if(moving) {
+                try {imageMove=await Task.Run(()=>large.PrepareImageMove(previous,destination));}
+                catch(LargeDocumentView.ImageMoveUnavailable ex) {
+                    if(EditorDialog.Ask(this,palette,"图片路径",ex.Message+
+                        "\n保留原文继续另存后，相对路径可能找不到图片或显示同名图片。建议取消并保存到原文件夹。",
+                        ("取消",DialogResult.Cancel),("保留原文继续",DialogResult.OK))!=DialogResult.OK)return false;
+                }
             }
-            var result=await Task.Run(()=>engine.Call(new{op="save",path=target}));
+            JsonElement Commit()=>engine.Call(new{op="save",path=target,expectedTarget});
+            var result=await Task.Run(()=>imageMove==null ? Commit() : large!.SaveMoved(imageMove,Commit));
             currentPath=target; importDirectory=""; savedText=textToSave; imported=false; dirty=false;
             large?.MarkSaved(target);
+            if(imageMove!=null)large!.ApplyImageMove(imageMove);
             if(browserReady){
                 bool moved=!string.Equals(browser!.BaseDirectory,BaseDirectory,StringComparison.OrdinalIgnoreCase);
                 browser.BaseDirectory=BaseDirectory;
@@ -322,11 +334,12 @@ internal sealed partial class MainForm : Form
             pdf = printer.ToPdf;
         }
         string? destination=null;
+        OutputVersion version=default;
         if(pdf || html) {
             string extension = html ? "html" : "pdf";
-            destination = DocumentPathDialog.Pick(this, palette, html ? "导出 HTML" : "导出 PDF", PathPurpose.Save,
+            destination = DocumentPathDialog.PickSave(this, palette, html ? "导出 HTML" : "导出 PDF",
                 BaseDirectory, Path.GetFileNameWithoutExtension(NameOfDocument()) + "." + extension,
-                html ? "HTML 文件|*.html;*.htm" : "PDF 文件|*.pdf", extension);
+                html ? "HTML 文件|*.html;*.htm" : "PDF 文件|*.pdf", extension, out version);
             if(destination == null) return;
             if(string.Equals(destination,currentPath,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("请选择与当前 Markdown 文档不同的导出文件。");
@@ -334,13 +347,13 @@ internal sealed partial class MainForm : Form
         if(large!=null) {
             large.Flush();
             string context=currentPath.Length>0?currentPath:(BaseDirectory.Length>0?Path.Combine(BaseDirectory,"未命名.md"):"");
-            await LargeDocumentOutput.RunAsync(engine,context,destination,this,settings, html, printer);
+            await LargeDocumentOutput.RunAsync(engine,context,destination,this,settings,version,html,printer);
         } else if(browserReady) {
             if(html) {
-                using var output = new HtmlExportFile(destination!, Path.GetFileNameWithoutExtension(NameOfDocument()));
+                using var output = new HtmlExportFile(destination!, Path.GetFileNameWithoutExtension(NameOfDocument()), version);
                 await output.Append(browser!);
                 await output.Complete();
-            } else if(pdf)await browser!.ExportPdfAsync(destination!, printer);
+            } else if(pdf)await browser!.ExportPdfAsync(destination!, printer, version);
             else {
                 var status=await browser!.PrintDocumentAsync(printer!);
                 if(status!=CoreWebView2PrintStatus.Succeeded)throw new IOException("打印失败："+status);

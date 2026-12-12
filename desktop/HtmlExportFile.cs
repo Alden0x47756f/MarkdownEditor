@@ -7,10 +7,12 @@ namespace Moji;
 internal sealed class HtmlExportFile : IDisposable
 {
     readonly string destination, temporary;
+    readonly OutputVersion version;
     readonly StreamWriter writer;
 
-    public HtmlExportFile(string path, string title)
+    public HtmlExportFile(string path, string title, OutputVersion version)
     {
+        this.version = version;
         destination = Path.GetFullPath(path);
         temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".markdowneditor-{Guid.NewGuid():N}.tmp");
         writer = new(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true), new UTF8Encoding(false));
@@ -34,7 +36,7 @@ internal sealed class HtmlExportFile : IDisposable
         await writer.WriteLineAsync("</body>\n</html>");
         await writer.DisposeAsync();
         cancel.ThrowIfCancellationRequested();
-        File.Move(temporary, destination, true);
+        version.Publish(temporary, destination);
     }
 
     public void Dispose()

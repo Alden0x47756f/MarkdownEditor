@@ -196,9 +196,51 @@ def check_moved_history(exe, folder):
     print("PASS Save As keeps restored images reachable in both histories without editing code literals.")
 
 
+def check_overwrite_prompt(exe, folder):
+    folder.mkdir()
+    source = folder / "原始.md"
+    source.write_text("正文", encoding="utf-8")
+    with editor(exe, source, folder / "profile") as (root, pid, port), webpage(port) as js:
+        wait_for(lambda: js("document.querySelector('#paper p')?.textContent === '正文'"))
+        js("chrome.webview.postMessage({type:'requestCommand',id:'source'})")
+        wait_for(lambda: js("!document.querySelector('#source').hidden"))
+        js("document.querySelector('#source').setSelectionRange(2,2)")
+        js.cdp("Input.insertText", text="新字")
+        wait_for(lambda: win32gui.GetWindowText(root).startswith("●"))
+        for action, title, ext in (("html", "导出 HTML", ".html"), ("pdf", "导出 PDF", ".pdf"),
+                                   ("saveAs", "另存为", ".md")):
+            target = folder / ("已存在" + ext)
+            target.write_bytes(b"previous")
+            for changed in (True, False):
+                js(f"chrome.webview.postMessage({{type:'requestCommand',id:'{action}'}})")
+                save_dialog(pid, title, target)
+                button = wait_for(lambda: dialog_button(pid, "替换文件", "替换"))
+                if changed:
+                    target.write_bytes(b"updated by another process")
+                win32gui.PostMessage(button, win32con.BM_CLICK, 0, 0)
+                if changed:
+                    ok = wait_for(lambda: dialog_button(pid, "MarkdownEditor", "确定"))
+                    win32gui.PostMessage(ok, win32con.BM_CLICK, 0, 0)
+                    wait_for(lambda: not win32gui.IsWindow(ok))
+                    assert target.read_bytes() == b"updated by another process"
+                    assert win32gui.GetWindowText(root).startswith("●")
+                else:
+                    wait_for(lambda: target.read_bytes() != b"updated by another process")
+                    if action == "saveAs":
+                        wait_for(lambda: target.name in win32gui.GetWindowText(root))
+                        assert target.read_text(encoding="utf-8") == "正文新字"
+                    elif action == "html":
+                        assert "正文新字" in target.read_text(encoding="utf-8")
+                    else:
+                        assert target.read_bytes().startswith(b"%PDF-")
+        assert source.read_text(encoding="utf-8") == "正文"
+    print("PASS Save As, PDF and HTML detect a changed overwrite target and allow a fresh confirmation.")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="markdowneditor-save-as-", ignore_cleanup_errors=True) as tmp:
         check_references(Path(sys.argv[1]).resolve(), Path(tmp) / "references")
         check_moved_history(Path(sys.argv[1]).resolve(), Path(tmp) / "history")
+        check_overwrite_prompt(Path(sys.argv[1]).resolve(), Path(tmp) / "conflict")
         for images in (False, True):
             check(Path(sys.argv[1]).resolve(), Path(tmp) / str(images), images)

@@ -8,7 +8,7 @@ namespace Moji;
 internal static class LargeDocumentOutput
 {
     public static Task RunAsync(EngineClient engine, string currentPath, string? destination, IWin32Window owner,
-        AppSettings settings, bool html = false, PrintSelection? printer = null)
+        AppSettings settings, OutputVersion version, bool html = false, PrintSelection? printer = null)
     {
         var theme = settings.Theme;
         bool nightMode = settings.NightMode;
@@ -46,7 +46,7 @@ internal static class LargeDocumentOutput
                 browser.Send(new { type = "exportContext", segmented = true, referenceDefinitions = index.ReferenceDefinitions, tocItems = index.TocItems });
                 int segment = 0;
                 using var output = destination == null || html ? null : new PdfDocument();
-                using var htmlFile = html ? new HtmlExportFile(destination!, Path.GetFileNameWithoutExtension(currentPath)) : null;
+                using var htmlFile = html ? new HtmlExportFile(destination!, Path.GetFileNameWithoutExtension(currentPath), version) : null;
                 using var sections = Segments(engine, length, stop.Token).GetEnumerator();
                 while (await Task.Run(sections.MoveNext, stop.Token))
                 {
@@ -89,7 +89,7 @@ internal static class LargeDocumentOutput
                     }
                     await Task.Run(() => output.Save(destinationTemp!));
                     stop.Token.ThrowIfCancellationRequested();
-                    File.Move(destinationTemp!, destination!, true);
+                    version.Publish(destinationTemp!, destination!);
                 }
             }
             catch (OperationCanceledException ex) { error = ex; }
@@ -110,7 +110,8 @@ internal static class LargeDocumentOutput
 
     // Keep adjacent Markdown blocks together. A giant single block can exceed a
     // renderer's layout budget by itself; print that block in bounded literal sections.
-    internal static IEnumerable<Part> Segments(EngineClient engine, long length, CancellationToken cancel = default)
+    internal static IEnumerable<Part> Segments(EngineClient engine, long length, CancellationToken cancel = default,
+        bool inspectImages = false)
     {
         const int target = 64 * 1024, maximum = 192 * 1024;
         var batch = new StringBuilder();
@@ -153,14 +154,14 @@ internal static class LargeDocumentOutput
                 if (block.Length >= maximum)
                 {
                     if (batch.Length > 0) { yield return NextPart(batch.ToString()); batch.Clear(); }
-                    yield return NextPart(Literal(block));
+                    yield return NextPart(inspectImages ? block.ToString() : Literal(block));
                     block.Clear();
                     giant = true;
                 }
                 if (!boundary) continue;
                 if (giant)
                 {
-                    if (block.Length > 0) yield return NextPart(Literal(block));
+                    if (block.Length > 0) yield return NextPart(inspectImages ? block.ToString() : Literal(block));
                     giant = false;
                 }
                 else batch.Append(block);
@@ -174,7 +175,7 @@ internal static class LargeDocumentOutput
             }
         }
         block.Append(line);
-        if (giant && block.Length > 0) batch.Append(Literal(block));
+        if (giant && block.Length > 0 && !inspectImages) batch.Append(Literal(block));
         else batch.Append(block);
         if (batch.Length > 0 && !string.IsNullOrWhiteSpace(batch.ToString())) yield return NextPart(batch.ToString());
     }

@@ -198,7 +198,7 @@ internal sealed class EditorBrowser : WebView2
         } finally { FinishOutput(); }
     }
 
-    public async Task<bool> ExportPdfAsync(string path, PrintSelection? printer = null)
+    public async Task<bool> ExportPdfAsync(string path, PrintSelection? printer = null, OutputVersion version = default)
     {
         string temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,Guid.NewGuid()+".pdf");
         try {
@@ -210,7 +210,7 @@ internal sealed class EditorBrowser : WebView2
             settings.ShouldPrintBackgrounds = true;
             settings.ShouldPrintHeaderAndFooter = false;
             if (!await CoreWebView2.PrintToPdfAsync(temp,settings)) throw new IOException("PDF 生成失败。");
-            File.Move(temp,path,true);
+            version.Publish(temp,path);
             return true;
         } finally { FinishOutput(); File.Delete(temp); }
     }
