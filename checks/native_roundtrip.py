@@ -21,6 +21,57 @@ def save_from_editor(handle, form):
     wait_for(lambda: not win32gui.GetWindowText(form).startswith("●"))
 
 
+def check_save_point(executable):
+    with tempfile.TemporaryDirectory(prefix="markdowneditor-history-") as directory:
+        path = Path(directory) / "保存位置.md"
+        path.write_bytes(b"AB")
+        (path.parent / "settings.json").write_text(json.dumps({"LowMemory": True}), encoding="utf-8")
+        proc = subprocess.Popen([executable, path], env=editor_environment(directory))
+        try:
+            def mounted():
+                for form in windows(proc.pid):
+                    edit = child(form, "richedit")
+                    if edit and read_control(edit) == "AB":
+                        return form, edit
+            form, edit = wait_for(mounted)
+            handle = HwndWrapper(edit)
+
+            def verify(text, modified, caret):
+                wait_for(lambda: read_control(edit) == text)
+                title = win32gui.GetWindowText(form)
+                assert title.startswith("●") == modified, (text, title)
+                pos = win32gui.SendMessage(edit, 0xb0, 0, 0)  # EM_GETSEL
+                assert (pos & 0xffff, pos >> 16) == (caret, caret), (text, pos, caret)
+
+            def insert(text):
+                ctypes.windll.user32.SendMessageW(edit, 0xc2, 1, ctypes.c_wchar_p(text))
+
+            win32gui.SendMessage(edit, 0xb1, 1, 1)
+            insert("甲🙂")
+            verify("A甲🙂B", True, 4)
+            handle.send_keystrokes("^z")
+            verify("AB", False, 1)
+            handle.send_keystrokes("^y")
+            verify("A甲🙂B", True, 4)
+            save_from_editor(handle, form)
+            handle.send_keystrokes("^z")
+            verify("AB", True, 1)
+            handle.send_keystrokes("^y")
+            verify("A甲🙂B", False, 4)
+            handle.send_keystrokes("^z")
+            verify("AB", True, 1)
+            insert("乙")
+            verify("A乙B", True, 2)
+            handle.send_keystrokes("^y")
+            verify("A乙B", True, 2)
+            save_from_editor(handle, form)
+            assert path.read_bytes() == "A乙B".encode()
+            print("PASS native save points, new undo branches and Unicode history carets.")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
 def check(executable):
     raw = bytearray(b"\xef\xbb\xbf")
     for i in range(40000):
@@ -270,6 +321,7 @@ def check_native_lists(executable):
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve()
+    check_save_point(binary)
     check(binary)
     check_format_insertion(binary)
     check_native_lists(binary)

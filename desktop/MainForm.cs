@@ -221,7 +221,7 @@ internal sealed partial class MainForm : Form
         large.SourceContextRequested += (point, selected) => ShowDocumentMenu(point, selected, false);
         large.HostMessage+=Receive;
         large.SetShortcuts(ShortcutMap());
-        large.Edited+=()=>{if(large==mounted){dirty=true;UpdateState();}};
+        large.Edited+=modified=>{if(large==mounted){dirty=imported || modified;UpdateState();}};
         large.StatusChanged+=s=>{if(large==mounted)details.Text=s;};
         large.ModeChanged+=()=>{if(large==mounted)UpdateState();};
         large.OutlineChanged+=items=>{
@@ -283,7 +283,7 @@ internal sealed partial class MainForm : Form
             }
             var result=await Task.Run(()=>engine.Call(new{op="save",path=target}));
             currentPath=target; importDirectory=""; savedText=liveText=textToSave; imported=false; dirty=false;
-            large?.SetPath(target);
+            large?.MarkSaved(target);
             if(browserReady){
                 bool moved=!string.Equals(browser!.BaseDirectory,BaseDirectory,StringComparison.OrdinalIgnoreCase);
                 browser.BaseDirectory=BaseDirectory;

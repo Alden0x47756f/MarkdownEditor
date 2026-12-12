@@ -30,6 +30,9 @@ internal sealed partial class LargeDocumentView : UserControl
     private bool nightMode;
     private readonly LinkedList<TextWindow.Change> undo = new(), redo = new();
     private long historyBytes, size;
+    // Signed distance from the saved revision. A new edit after undoing
+    // past it discards that redo branch, so the saved revision is unreachable.
+    private long? distanceFromSave;
     private bool changing, dirtyPage, disposed;
     private int scanVersion, viewVersion, taskPage;
     private long viewOffset;
@@ -43,7 +46,7 @@ internal sealed partial class LargeDocumentView : UserControl
     private string documentPath = "";
     public bool IsSource => preview == null;
     internal EditorBrowser? ActivePreview => previewReady ? preview : null;
-    public event Action? Edited;
+    public event Action<bool>? Edited;
     public event Action? ModeChanged;
     public event Action<string>? StatusChanged;
     public event Action<List<OutlineEntry>>? OutlineChanged;
@@ -126,12 +129,14 @@ internal sealed partial class LargeDocumentView : UserControl
         page.SetDefaultNewline(documentPath.Length == 0 ? settings.Editor.Newline : Environment.NewLine);
         dirtyPage = false;
         undo.Clear(); redo.Clear(); historyBytes = 0;
+        distanceFromSave = 0;
         Jump(0);
         BeginIndex();
     }
 
-    public void SetPath(string path)
+    public void MarkSaved(string path)
     {
+        distanceFromSave = 0;
         documentPath = path;
         if (preview != null) preview.BaseDirectory = Path.GetDirectoryName(path) ?? "";
     }
@@ -199,6 +204,7 @@ internal sealed partial class LargeDocumentView : UserControl
         if (change == null) return;
         dirtyPage = buffered;
         undo.AddLast(change);
+        distanceFromSave = distanceFromSave < 0 ? null : distanceFromSave + 1;
         historyBytes += Cost(change);
         foreach (var item in redo) historyBytes -= Cost(item);
         redo.Clear();
@@ -207,7 +213,7 @@ internal sealed partial class LargeDocumentView : UserControl
             historyBytes -= Cost(undo.First.Value);
             undo.RemoveFirst();
         }
-        Edited?.Invoke();
+        Edited?.Invoke(true);
     }
 
     private static long Cost(TextWindow.Change change) => 80L + 2L * (change.Before.Length + change.After.Length);
@@ -452,7 +458,7 @@ internal sealed partial class LargeDocumentView : UserControl
         var to = backwards ? redo : undo;
         if (from.Last == null) return;
         var change = from.Last.Value;
-        string before = backwards ? change.After : change.Before, after = backwards ? change.Before : change.After;
+        string after = backwards ? change.Before : change.After;
         long inserted = Encoding.UTF8.GetByteCount(change.After) + (change.Suffix is string suffix
             ? change.ArchivedBytes + Encoding.UTF8.GetByteCount(suffix) : 0);
         long removed = change.ArchiveOffset >= 0 ? change.ArchivedBytes : Encoding.UTF8.GetByteCount(change.Before);
@@ -463,9 +469,11 @@ internal sealed partial class LargeDocumentView : UserControl
             : new { op = "edit", start = change.Offset, end, text = after };
         var reply = engine.Call(request);
         from.RemoveLast(); to.AddLast(change);
+        distanceFromSave += backwards ? -1 : 1;
         size = reply.GetProperty("size").GetInt64();
-        Jump(change.Offset);
-        Edited?.Invoke(); BeginIndex();
+        Edited?.Invoke(distanceFromSave != 0);
+        Jump(change.Offset + (backwards ? removed : inserted));
+        BeginIndex();
     }
 
     public void InsertText(string text)
