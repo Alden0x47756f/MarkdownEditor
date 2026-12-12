@@ -1,7 +1,9 @@
 """Exercise Save As, the selection and history in a disposable WebView2 profile."""
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from urllib.parse import quote
 
 from pywinauto import Desktop
@@ -27,6 +29,61 @@ def save_as(js, root, pid, target):
     js("chrome.webview.postMessage({type:'requestCommand',id:'saveAs'})")
     save_dialog(pid, "另存为", target)
     wait_for(lambda: target.name in win32gui.GetWindowText(root))
+
+
+def check_shared_document(exe, folder):
+    """After a save conflict the other window still owns its edits and history."""
+    folder.mkdir()
+    source, copy = folder / "同一文件.md", folder / "冲突另存.md"
+    original = "正文\r\n\r\n**尾段**\r\n\r\n"
+    source.write_bytes(original.encode())
+    expected = [original.replace("正文", "正文" + word) for word in "甲乙"]
+
+    def command(js, name):
+        js("chrome.webview.postMessage({type:'requestCommand',id:'" + name + "'})")
+
+    def dirty(instance):
+        return win32gui.GetWindowText(instance[0]).startswith("●")
+
+    with (editor(exe, source, folder / "one") as first, editor(exe, source, folder / "two") as second,
+          webpage(first[2]) as left, webpage(second[2]) as right):
+        windows_open, pages = [first, second], [left, right]
+        for instance, js, word in zip(windows_open, pages, "甲乙"):
+            wait_for(lambda: js("document.querySelector('#paper strong')?.textContent === '尾段'"))
+            command(js, "source")
+            wait_for(lambda: js("!document.querySelector('#source').hidden"))
+            js("(() => { const s = document.querySelector('#source'); s.focus(); s.setSelectionRange(2, 2) })()")
+            js.cdp("Input.insertText", text=word)
+            wait_for(lambda: dirty(instance))
+
+        ready = Barrier(2, timeout=5)
+
+        def save(js):
+            ready.wait()
+            command(js, "save")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(save, pages))
+        wait_for(lambda: sum(map(dirty, windows_open)) == 1)
+        pending = 0 if dirty(first) else 1
+        root, pid, _ = windows_open[pending]
+        button = wait_for(lambda: dialog_button(pid, "MarkdownEditor", "确定"))
+        win32gui.PostMessage(button, win32con.BM_CLICK, 0, 0)
+        wait_for(lambda: not win32gui.IsWindow(button))
+        assert source.read_bytes() == expected[1 - pending].encode()
+        assert not list(folder.glob(".mde-*.lck")) and not list(folder.glob(".mdeditor-save-*"))
+        assert pages[pending]("document.querySelector('#source').value") == expected[pending].replace("\r\n", "\n")
+        save_as(pages[pending], root, pid, copy)
+        wait_saved(copy, expected[pending].encode())
+        assert source.read_bytes() == expected[1 - pending].encode()
+        for instance, js in zip(windows_open, pages):
+            wait_for(lambda: not dirty(instance))
+            command(js, "undo")
+            wait_for(lambda: dirty(instance))
+            assert js("document.querySelector('#source').value") == original.replace("\r\n", "\n")
+            command(js, "redo")
+            wait_for(lambda: not dirty(instance))
+    print("PASS simultaneous saves, recovery to a separate file and independent undo in two windows.")
 
 
 def check_references(exe, folder):
@@ -242,5 +299,6 @@ if __name__ == "__main__":
         check_references(Path(sys.argv[1]).resolve(), Path(tmp) / "references")
         check_moved_history(Path(sys.argv[1]).resolve(), Path(tmp) / "history")
         check_overwrite_prompt(Path(sys.argv[1]).resolve(), Path(tmp) / "conflict")
+        check_shared_document(Path(sys.argv[1]).resolve(), Path(tmp) / "shared")
         for images in (False, True):
             check(Path(sys.argv[1]).resolve(), Path(tmp) / str(images), images)
