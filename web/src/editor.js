@@ -71,6 +71,8 @@ function applyTheme(id, nightMode) {
   root.dataset.night = String(nightMode);
   root.style.setProperty('--window-paper', colors.paper);
   setColors(page, colors);
+  // Paper stays white, including when editing with the theme's dark palette.
+  setColors(print, themes[name].light);
   if (paper.querySelector('[data-chart]')) enhanceMarkdown(paper);
   fitInput();
 }
@@ -2665,7 +2667,6 @@ bridge?.addEventListener('message', ({ data }) => {
       break;
   }
 });
-setColors(print, themes.meta.light);
 styleMarkdown();
 applyTheme(window.__editorAppearance?.theme, window.__editorAppearance?.nightMode === true);
 redraw();

@@ -37,33 +37,33 @@ body { margin: 0; }
   background: var(--paper);
   font-family: var(--body-face);
 }
-:root[data-theme="apple"] #page {
+:root[data-theme="apple"] :is(#page, #print) {
   --body-face: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --display-face: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --text-size: 17px; --leading: 1.58; --display-weight: 600; --tracking: -.023em;
   --heading-leading: 1.14; --h1-size: 2.36em; --column: 752px;
 }
-:root[data-theme="claude"] #page {
+:root[data-theme="claude"] :is(#page, #print) {
   --body-face: StyreneB, Inter, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --display-face: Copernicus, "Tiempos Headline", Georgia, "Noto Serif CJK SC", SimSun, serif;
   --mono: "JetBrains Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
   --leading: 1.66; --display-weight: 400; --tracking: -.021em; --heading-leading: 1.18;
   --h1-size: 2.5em; --h2-size: 1.86em; --column: 760px;
 }
-:root[data-theme="cursor"] #page {
+:root[data-theme="cursor"] :is(#page, #print) {
   --body-face: CursorGothic, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --mono: "JetBrains Mono", "Fira Code", Consolas, "Microsoft YaHei UI", monospace;
   --leading: 1.6; --display-weight: 400; --tracking: -.03em; --heading-leading: 1.2;
   --h1-size: 2.25em; --h2-size: 1.63em;
 }
-:root[data-theme="opencode"] #page {
+:root[data-theme="opencode"] :is(#page, #print) {
   --mono: "Berkeley Mono", "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
   --body-face: var(--mono); --display-face: var(--mono);
   --leading: 1.58; --display-weight: 700; --tracking: 0; --heading-leading: 1.35;
   --h1-size: 2.13em; --h2-size: 1.38em; --column: 800px;
   --rule: var(--muted);
 }
-:root[data-theme="mercury"] #page {
+:root[data-theme="mercury"] :is(#page, #print) {
   --body-face: arcadia, "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --display-face: arcadiaDisplay, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   --leading: 1.62; --display-weight: 480; --tracking: .01em; --heading-leading: 1.16;
@@ -173,14 +173,14 @@ html.paged-preview { scrollbar-width: none; }
 #source { --gutter: max(26px, calc((100% - var(--sidebar-inset, 0px) - 900px) / 2));
   height: 100vh; padding: 30px var(--gutter) 30px calc(var(--sidebar-inset, 0px) + var(--gutter));
   transition: padding-left var(--sidebar-duration, 0ms) ease-in-out, padding-right var(--sidebar-duration, 0ms) ease-in-out; }
-#print { display: none; color-scheme: light; }
+#print { display: none; color-scheme: light; background: white; }
 .preparing-print #print { display: block; position: absolute; left: -12000px; top: 0; width: 174mm; }
-@page { size: A4; margin: 18mm; }
+@page { margin: 18mm; }
 @media print {
   :root[data-night] { color-scheme: light; background: white; }
   body,#page { padding: 0; margin: 0; }
   #page { display: none !important; }
-  #print,.preparing-print #print { display: block; position: static; width: auto; max-width: none; font-size: var(--custom-text-size, 10.5pt); }
+  #print,.preparing-print #print { display: block; position: static; width: auto; max-width: none; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .block { display: block; }
   .table-scroll { overflow: visible; }
@@ -188,7 +188,7 @@ html.paged-preview { scrollbar-width: none; }
   .manuscript :is(pre,pre code) { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }
   .code-body { width: auto; }
   .manuscript .katex-display { overflow: visible; }
-  .manuscript tr,.manuscript img { break-inside: avoid; }
+  .manuscript :is(tr, img, .markdown-alert, eqn, .graphic-preview) { break-inside: avoid; }
   .manuscript img { max-height: 225mm; object-fit: contain; }
   .manuscript thead { display: table-header-group; }
   .block:has(> :is(h1,h2,h3,h4,h5,h6)) { break-after: avoid; }

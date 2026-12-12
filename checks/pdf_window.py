@@ -16,6 +16,28 @@ from pywinauto.controls.hwndwrapper import HwndWrapper
 
 from large_window import dialog_button, editor_environment, wait_for, windows
 
+THEMES = json.loads((Path(__file__).resolve().parents[1] / "web/src/themes.json").read_text(encoding="utf-8"))
+
+
+def check_theme(doc, theme):
+    palette = THEMES[theme]["light"]
+    # A font fallback can put punctuation in a separate span in the PDF.
+    lines = [line["spans"] for page in doc for block in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]
+             for line in block.get("lines", [])]
+    for marker, key in [("BODY-FIRST", "text"), ("BODY-MIDDLE", "text"), ("END-CHECK", "text"),
+                        ("TITLE-CHECK", "heading"), ("QUOTE-CHECK", "muted"), ("LINK-CHECK", "link")]:
+        # The table of contents also contains the title, as a regular-sized link.
+        matches = [line[0] for line in lines if "".join(s["text"] for s in line).startswith(marker)
+                   and (key != "heading" or line[0]["size"] > 18)]
+        assert matches, marker
+        expected = bytes.fromhex(palette[key][1:])
+        for span in matches:
+            actual = span["color"].to_bytes(3, "big")
+            assert all(abs(a - b) <= 1 for a, b in zip(actual, expected)), (theme, marker, actual.hex(), palette[key])
+            if key == "text":
+                assert abs(span["size"] - 12) < .1, (theme, marker, span["size"])
+    print(f"PASS {theme} theme across headings, links, quotes and body text.", flush=True)
+
 
 class StaticFiles(SimpleHTTPRequestHandler):
     def log_message(self, *_):
@@ -25,12 +47,14 @@ class StaticFiles(SimpleHTTPRequestHandler):
 def export(executable, directory, port, segmented):
     profile = directory / ("native-profile" if segmented else "rich-profile")
     profile.mkdir()
-    (profile / "settings.json").write_text(json.dumps({"LowMemory": segmented, "Markdown": {
+    theme = "opencode" if segmented else "claude"
+    (profile / "settings.json").write_text(json.dumps({"Theme": theme, "NightMode": True, "LowMemory": segmented, "Markdown": {
         "alerts": True, "diagrams": True, "highlight": True, "mathNumbers": "all"}}), encoding="utf-8")
-    (profile / "appearance.json").write_text(json.dumps({"Theme": "apple", "NightMode": True}), encoding="utf-8")
     path = directory / ("分段.md" if segmented else "排版.md")
-    first = "# 导出首段\n\n[TOC]\n\n[首章外链][首链地址]\n\n![本地图][本地插图]\n\n| TABLE-FIRST | 数量 |\n| --- | --- |\n| 甲 | 3 |\n\n"
-    middle = "## 导出中段\n\n[次章外链](https://example.org/second)\n\n" + f"![网络图](http://127.0.0.1:{port}/remote.png)\n\n" + "| TABLE-SECOND | 数量 |\n| --- | --- |\n| 乙 | 4 |\n\n"
+    first = ("# TITLE-CHECK 导出首段\n\n[TOC]\n\nBODY-FIRST\n\n> QUOTE-CHECK\n\n[LINK-CHECK][首链地址]\n\n"
+             "![本地图][本地插图]\n\n| TABLE-FIRST | 数量 |\n| --- | --- |\n| 甲 | 3 |\n\n")
+    middle = ("## 导出中段\n\nBODY-MIDDLE\n\n[次章外链](https://example.org/second)\n\n"
+              f"![网络图](http://127.0.0.1:{port}/remote.png)\n\n| TABLE-SECOND | 数量 |\n| --- | --- |\n| 乙 | 4 |\n\n")
     padding = ("<!-- " + "x" * 350 + " -->\n\n") * 190 if segmented else ""
     definitions = '\n\n[本地插图]: <本地 图片.png> "图片标题"\n[首链地址]: https://example.org/first\n'
     graphic = "\n\n> [!NOTE]\n> ==CHECK-ALERT==\n\n```mermaid\nflowchart LR\nA[Draft] --> B[Sent]\n```\n\n"
@@ -52,10 +76,13 @@ def export(executable, directory, port, segmented):
             assert {"https://example.org/first", "https://example.org/second"}.issubset(links)
             assert sum(len(p.get_images()) for p in doc) >= 2
             if segmented: assert len(doc) >= 3
+            check_theme(doc, theme)
+            assert any("备注" in p.get_text() and "CHECK-ALERT" in p.get_text() for p in doc)
             for page in doc:
+                assert abs(page.rect.width - 595.28) < 1 and abs(page.rect.height - 841.89) < 1, page.rect
                 image = page.get_pixmap()
-                # Sample inside the content area, clear of the short fixture text.
-                assert image.pixel(int(image.width * .86), int(image.height * .76)) == (255, 255, 255)
+                for x, y in [(5, 5), (image.width - 6, image.height - 6)]:
+                    assert image.pixel(x, y) == (255, 255, 255), (page.number, image.pixel(x, y))
             doc[0].get_pixmap(matrix=pymupdf.Matrix(1.2, 1.2)).save(directory / (path.stem + ".png"))
             print(f"PASS {path.stem}, {len(doc)} white PDF pages in night mode, both images, Unicode text and hyperlink annotations.", flush=True)
     finally:

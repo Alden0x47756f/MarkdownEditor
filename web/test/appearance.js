@@ -27,9 +27,13 @@ async function appearance(page, selector) {
         .map(channel => channel.toString(16).padStart(2, '0')).join('');
     }
     const find = css => root.querySelector(css);
+      const typography = css => {
+        const { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing } = getComputedStyle(find(css));
+        return { fontFamily, fontSize, fontWeight, lineHeight, letterSpacing };
+      };
     return {
       paper: color(root, 'backgroundColor'), text: color(find('p')), link: color(find('a')),
-      heading: color(find('h1')), titleFont: getComputedStyle(find('h1')).fontFamily,
+        heading: color(find('h1')), title: typography('h1'), body: typography('p'), mono: typography('pre'),
       quote: color(find('blockquote')), formula: color(find('.katex')),
       cell: color(find('th')), headFill: color(find('th'), 'backgroundColor'),
       codeFill: color(find('pre'), 'backgroundColor'), code: color(find('pre')),
@@ -46,10 +50,9 @@ export async function checkThemes(page, send, snapshot) {
   await send({ type: 'load', text: before });
   await send({ type: 'export', token: 'themes' });
   await page.waitForFunction(() => window.records.some(r => r.token === 'themes'));
-  const printed = await appearance(page, '#print');
-  assert.equal(printed.paper, '#ffffff');
   const typefaces = new Set();
   for (const [theme, options] of Object.entries(themes)) {
+    let light;
     for (const nightMode of [false, true]) {
       const palette = options[nightMode ? 'dark' : 'light'];
       await send({ type: 'theme', theme, nightMode });
@@ -59,7 +62,8 @@ export async function checkThemes(page, send, snapshot) {
       assert.ok(contrast(result.codeFill, result.paper) < 1.25, theme + ' code surface blends with the page');
       assert.equal(result.link, palette.link);
       assert.equal(result.text, palette.text);
-      typefaces.add(result.titleFont);
+      if (!nightMode) light = result;
+      typefaces.add(result.title.fontFamily);
       for (const fg of ['heading', 'text', 'quote', 'formula', 'link']) {
         assert.ok(contrast(result[fg], result.paper) >= 4.5, theme + ' ' + nightMode + ' ' + fg);
       }
@@ -68,12 +72,18 @@ export async function checkThemes(page, send, snapshot) {
       }
       assert.ok(contrast(result.cell, result.headFill) >= 4.5);
       await page.emulateMedia({ media: 'print' });
-      assert.deepEqual(await appearance(page, '#print'), printed);
+      assert.deepEqual(await appearance(page, '#print'), { ...light, paper: '#ffffff' },
+        theme + ' exports its own typography and light palette on white paper');
       assert.equal(await page.locator('html').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
       await page.emulateMedia({ media: 'screen' });
     }
   }
   assert.equal(typefaces.size, 6);
+  await send({ type: 'preferences', fontSize: 19 });
+  await page.emulateMedia({ media: 'print' });
+  assert.equal((await appearance(page, '#print')).body.fontSize, '19px');
+  await page.emulateMedia({ media: 'screen' });
+  await send({ type: 'preferences', fontSize: 0 });
   await send({ type: 'exportEnd' });
   await page.locator('#paper pre').click();
   const edit = page.getByRole('textbox', { name: '编辑代码' });

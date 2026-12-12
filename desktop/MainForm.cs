@@ -326,12 +326,8 @@ internal sealed partial class MainForm : Form
                 await output.Complete();
             } else if(pdf)await browser!.ExportPdfAsync(destination!, printer);
             else {
-                try {
-                    await browser!.PrepareOutputAsync();
-                    var print=printer!.Apply(browser.CoreWebView2.Environment);
-                    var status=await browser.CoreWebView2.PrintAsync(print);
-                    if(status!=CoreWebView2PrintStatus.Succeeded)throw new IOException("打印失败："+status);
-                } finally {browser!.Send(new{type="exportEnd"});}
+                var status=await browser!.PrintDocumentAsync(printer!);
+                if(status!=CoreWebView2PrintStatus.Succeeded)throw new IOException("打印失败："+status);
             }
         }
         details.Text=destination != null?"已导出 "+Path.GetFileName(destination):"已提交打印";

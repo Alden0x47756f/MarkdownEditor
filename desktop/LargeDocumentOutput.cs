@@ -73,14 +73,8 @@ internal static class LargeDocumentOutput
                     }
                     else
                     {
-                        try
-                        {
-                            await browser.PrepareOutputAsync();
-                            var settings = printer!.Apply(browser.CoreWebView2.Environment);
-                            var result = await browser.CoreWebView2.PrintAsync(settings);
-                            if (result != CoreWebView2PrintStatus.Succeeded) throw new IOException($"打印机未接受第 {segment} 段（{result}）。");
-                        }
-                        finally { browser.Send(new { type = "exportEnd" }); }
+                        var result = await browser.PrintDocumentAsync(printer!);
+                        if (result != CoreWebView2PrintStatus.Succeeded) throw new IOException($"打印机未接受第 {segment} 段（{result}）。");
                     }
                 }
                 stop.Token.ThrowIfCancellationRequested();

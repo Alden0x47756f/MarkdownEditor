@@ -171,12 +171,28 @@ internal sealed class EditorBrowser : WebView2
         finally { requests.Remove(token); }
     }
 
-    public async Task PrepareOutputAsync()
+    async Task PrepareOutputAsync()
     {
         var response = await RequestAsync("export","exportReady");
         if (response.TryGetProperty("missing",out var missing) && missing.GetArrayLength()>0)
             throw new IOException("以下图片未能加载。请检查图片位置或网络连接后重试。\n\n"+
                                     string.Join("\n",missing.EnumerateArray().Take(12).Select(x=>x.GetString())));
+        // WebView2 paints the page margins outside CSS with the controller background.
+        DefaultBackgroundColor = Color.White;
+    }
+
+    void FinishOutput()
+    {
+        DefaultBackgroundColor = EditorThemes.Get(themeId, nightMode).Paper;
+        Send(new { type = "exportEnd" });
+    }
+
+    public async Task<CoreWebView2PrintStatus> PrintDocumentAsync(PrintSelection printer)
+    {
+        try {
+            await PrepareOutputAsync();
+            return await CoreWebView2.PrintAsync(printer.Apply(CoreWebView2.Environment));
+        } finally { FinishOutput(); }
     }
 
     public async Task ExportPdfAsync(string path, PrintSelection? printer = null)
@@ -185,10 +201,13 @@ internal sealed class EditorBrowser : WebView2
         try {
             await PrepareOutputAsync();
             var settings = printer?.Apply(CoreWebView2.Environment) ?? CoreWebView2.Environment.CreatePrintSettings();
+            // Use A4 directly instead of scaling an A4 layout onto US Letter.
+            settings.PageWidth = 210 / 25.4;
+            settings.PageHeight = 297 / 25.4;
             settings.ShouldPrintBackgrounds = true;
             settings.ShouldPrintHeaderAndFooter = false;
             if (!await CoreWebView2.PrintToPdfAsync(temp,settings)) throw new IOException("PDF 生成失败。");
             File.Move(temp,path,true);
-        } finally { Send(new {type="exportEnd"}); File.Delete(temp); }
+        } finally { FinishOutput(); File.Delete(temp); }
     }
 }
