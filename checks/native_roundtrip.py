@@ -24,11 +24,11 @@ def save_from_editor(handle, form):
 
 
 @contextmanager
-def native_document(executable, content):
+def native_document(executable, content, low_memory=True):
     with tempfile.TemporaryDirectory(prefix="markdowneditor-native-") as directory:
         path = Path(directory) / "原文.md"
         path.write_bytes(content.encode())
-        (path.parent / "settings.json").write_text(json.dumps({"LowMemory": True}), encoding="utf-8")
+        (path.parent / "settings.json").write_text(json.dumps({"LowMemory": low_memory}), encoding="utf-8")
         proc = subprocess.Popen([executable, path], env=editor_environment(directory))
         try:
             def mounted():
@@ -142,6 +142,58 @@ def check_clipped_fence(executable):
             code = code.replace(word, word + suffix)
             assert path.read_bytes() == code.encode(), (word, path.read_bytes()[-80:])
     print("PASS list editing respects a code block opened before the native window.")
+
+
+def check_document_end(executable):
+    for low_memory, text in [
+        (True, "第一段\r\n**末段**\r\n\r\n"),
+        (False, "行🙂\r\n" * 40000 + "**末段**"),
+        (False, "长行" * 66000 + "🙂**末段**"),
+    ]:
+        with native_document(executable, text, low_memory) as (path, form, edit, handle):
+            def at_bottom():
+                wait_for(lambda: "**末段**" in read_control(edit), timeout=4)
+                raw = read_control(edit).replace("\r\n", "\n")
+                assert raw.endswith("**末段**" + ("\n\n" if low_memory else "")), raw[-30:]
+                caret = len(raw.encode("utf-16-le")) // 2
+                wait_for(lambda: win32gui.SendMessage(edit, 0xb0, 0, 0) == (caret | (caret << 16)), timeout=4)
+                # Ctrl+End and a resize must leave the same context above the
+                # caret as a normal scroll to the bottom, even on wrapped lines.
+                first = win32gui.SendMessage(edit, 0xce, 0, 0)
+                win32gui.SendMessage(edit, 0x115, 7, 0)  # SB_BOTTOM
+                bottom = win32gui.SendMessage(edit, 0xce, 0, 0)
+                assert first == bottom, (first, bottom)
+
+            def jump_to_end():
+                # Let the wrapped paragraph finish repainting before pywinauto
+                # presses and releases the next chord's modifier.
+                wait_for(lambda: read_control(edit).startswith(text[:2]))
+                time.sleep(0.12)
+                handle.send_keystrokes("^{END}")
+                at_bottom()
+
+            jump_to_end()
+            x, y, right, lower = win32gui.GetWindowRect(form)
+            width, height = right - x, lower - y
+            for w, h in [(width * 2 // 3, height * 2 // 3), (width, height)]:
+                win32gui.MoveWindow(form, x, y, w, h, True)
+                at_bottom()
+            handle.send_keystrokes("^{HOME}")
+            wait_for(lambda: win32gui.SendMessage(edit, 0xb0, 0, 0) == 0, timeout=4)
+            assert win32gui.SendMessage(edit, 0xce, 0, 0) == 0
+            jump_to_end()
+            handle.send_keystrokes("{ENTER 4}")
+            wait_for(lambda: read_control(edit).replace("\r\n", "\n").endswith("\n" * 4), timeout=4)
+            if low_memory:
+                width, height = win32gui.GetClientRect(edit)[2:]
+                for x, y in [(3, 4), (width // 2, height - 5)]:
+                    win32gui.SendMessage(edit, 0x201, 1, x | (y << 16))
+                    win32gui.SendMessage(edit, 0x202, 0, x | (y << 16))
+                end = len(text.replace("\r\n", "\n")) + 4
+                assert win32gui.SendMessage(edit, 0xb0, 0, 0) == (end | (end << 16))
+            save_from_editor(handle, form)
+            assert path.read_bytes() == (text + "\r\n" * 4).encode()
+    print("PASS Ctrl+End retains visible context and trailing blank lines across resizing, wrapping and Ctrl+Home.")
 
 
 def check_focus_scroll(executable):
@@ -470,6 +522,7 @@ if __name__ == "__main__":
     check_wide_boundaries(binary)
     check_format_boundaries(binary)
     check_clipped_fence(binary)
+    check_document_end(binary)
     check_focus_scroll(binary)
     check_save_point(binary)
     check(binary)

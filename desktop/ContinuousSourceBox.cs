@@ -57,6 +57,8 @@ internal sealed class ContinuousSourceBox : RichTextBox
     public void ScrollDocument(int direction, bool wholePage) =>
         Send(Handle, WmVScroll, (wholePage ? 2 : 0) + (direction > 0 ? 1 : 0), 0);
 
+    public void ScrollToBottom() => Send(Handle, WmVScroll, 7, 0);  // SB_BOTTOM
+
     public void SelectTo(int anchor, int caret) => Send(Handle, 0xb1, anchor, caret);  // EM_SETSEL
 
     public void Freeze(bool freeze)

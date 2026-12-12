@@ -62,8 +62,20 @@ internal sealed partial class LargeDocumentView : UserControl
         // RichEdit disables its wheel handling if WS_VSCROLL is absent. Clip
         // its local thumb, keeping the native scrolling surface and IME intact.
         sourceClip.Controls.Add(editor);
-        sourceClip.SizeChanged += (_, _) => editor.Size = new(
-            sourceClip.ClientSize.Width + SystemInformation.VerticalScrollBarWidth, sourceClip.ClientSize.Height);
+        sourceClip.SizeChanged += (_, _) =>
+        {
+            // Keep a visible EOF caret in view when wrapping changes. A reader
+            // who has scrolled back up with the caret parked must stay there.
+            bool followEnd = IsSource && !changing && !disposed && editor.IsHandleCreated &&
+                page.End == size && parkedSelection == null && editor.SelectionStart == editor.TextLength;
+            if (followEnd)
+            {
+                int y = editor.GetPositionFromCharIndex(editor.TextLength).Y;
+                followEnd = y >= 0 && y < editor.ClientSize.Height;
+            }
+            editor.Size = new(sourceClip.ClientSize.Width + SystemInformation.VerticalScrollBarWidth, sourceClip.ClientSize.Height);
+            if (followEnd) { editor.ScrollToBottom(); UpdateSourcePosition(); }
+        };
         content.Controls.Add(sourceClip);
         content.SizeChanged += (_, _) => PositionSource(sourceInset, movingSidebar);
         Controls.Add(content);
@@ -308,7 +320,16 @@ internal sealed partial class LargeDocumentView : UserControl
             editor.Select(first, page.DisplayIndex(selectionEnd) - first);
             parkedSelection = selectionStart < page.Start || selectionEnd > page.End
                 ? (selectionStart, selectionEnd) : null;
-            editor.PositionAnchor(page.DisplayIndex(anchor), pixelY);
+            if (IsSource && anchor == size)
+            {
+                // EM_SETSCROLLPOS can put a trailing empty line at the very
+                // top, hiding the document. Let RichEdit lay out its last page.
+                editor.ScrollToBottom();
+                int top = editor.GetCharIndexFromPosition(new Point(1, 1));
+                anchor = page.ByteOffset(top);
+                pixelY = editor.GetPositionFromCharIndex(top).Y;
+            }
+            else editor.PositionAnchor(page.DisplayIndex(anchor), pixelY);
             viewOffset = Math.Clamp(anchor, page.Start, page.End);
             previewPixelY = pixelY;
             if (preview != null) LoadPreview();
