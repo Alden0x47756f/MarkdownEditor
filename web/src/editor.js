@@ -224,7 +224,7 @@ function syncInput(event, retainLineEndings = false) {
   if (!input || !range) return;
   const raw = doc.text.slice(range.start, range.end);
   if (active?.rich) {
-    const delta = textareaEdit(raw, input.value, doc.eol);
+    const delta = textareaEdit(raw, input.value, doc.eol, retainLineEndings);
     if (delta.start === delta.end && !delta.insert) return;
     const next = raw.slice(0, delta.start) + delta.insert + raw.slice(delta.end);
     replaceRendered(delta.start, delta.end, delta.insert, rawIndex(next, input.selectionStart), rawIndex(next, input.selectionEnd));
@@ -245,12 +245,8 @@ function syncInput(event, retainLineEndings = false) {
       return;
     }
   }
-  const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol)) : textareaEdit(raw, input.value, doc.eol);
-  if (!region && retainLineEndings) {
-    const endings = raw.slice(delta.start, delta.end).match(/\r\n|\r|\n/g) || [];
-    let line = 0;
-    delta.insert = delta.insert.replace(/\r\n|\r|\n/g, match => endings[line++] ?? match);
-  }
+  const delta = region ? replacement(raw, region.rewrite(input.value, doc.eol))
+    : textareaEdit(raw, input.value, doc.eol, retainLineEndings);
   const gap = delta.insert && !(active?.listPart && /^[ \t]/.test(delta.insert)) ? active?.pendingGap || '' : '';
   delta.insert = gap + delta.insert;
   if (!doc.replace(range.start + delta.start, range.start + delta.end, delta.insert)) return;
@@ -1668,9 +1664,24 @@ function applyListEdit(edit) {
   if (committed) changed();
 }
 
+// A drag ending just before a row's first glyph may still include invisible
+// heading, quote or list markers. Only line commands exclude that last row.
+function lineCommandInput() {
+  const input = ensureInput();
+  const rich = active?.rich;
+  if (rich && input.selectionStart < input.selectionEnd) {
+    const row = input.value.lastIndexOf('\n', input.selectionEnd - 1) + 1;
+    if (row > input.selectionStart && row < input.selectionEnd) {
+      const a = rawIndex(rich.raw, row), b = rawIndex(rich.raw, input.selectionEnd);
+      if (rich.offset(...rich.point(a)) === b) input.setSelectionRange(input.selectionStart, row);
+    }
+  }
+  return input;
+}
+
 function setListKind(id) {
   const reading = !sourceMode;
-  ensureInput();
+  lineCommandInput();
   const options = { ...editorOptions, bulletMarker: markdownOptions.bulletMarker, ones: markdownOptions.orderedStyle === 'one' };
   const marker = i => spacedMarker(id === 'orderedList' ? (options.ones ? 1 : i + 1) + '.' : options.bulletMarker)
     + (id === 'taskList' ? '[ ] ' : '');
@@ -1777,7 +1788,7 @@ function handleListKey(event) {
 }
 
 function indentSelection(outdent) {
-  const input = ensureInput();
+  const input = lineCommandInput();
   if (active?.region?.cell) return;
   const tab = { key: 'Tab', shiftKey: outdent };
   if (active?.fence) applyIndent(input, outdent, true);
@@ -1787,19 +1798,19 @@ function indentSelection(outdent) {
 }
 
 function prefixLines(prefix, strip = /^$/) {
-  const input = ensureInput();
+  const input = lineCommandInput();
   const start = input.selectionStart ? input.value.lastIndexOf('\n', input.selectionStart - 1) + 1 : 0;
-  let end = input.value.indexOf('\n', input.selectionEnd);
+  let end = input.value.indexOf('\n', Math.max(input.selectionStart, input.selectionEnd - 1));
   if (end < 0) end = input.value.length;
   const old = input.value.slice(start, end);
-  input.setSelectionRange(start, end);
   const styled = old.split('\n').map((line, i) =>
     (typeof prefix === 'function' ? prefix(i) : prefix) + line.replace(strip, '')).join('\n');
-  insertText(styled);
+  input.setRangeText(styled, start, end, 'end');
+  syncInput(undefined, true);
 }
 
 function formatHeading(level, direction = 0) {
-  ensureInput();
+  lineCommandInput();
   const text = doc.text;
   function step(current) {
     if (!direction) return level;
@@ -1832,28 +1843,37 @@ function formatHeading(level, direction = 0) {
   }
   end -= text.slice(start, end).match(/(?:\r\n|\r|\n)$/)?.[0].length ?? 0;
   const old = text.slice(start, end);
-  const eol = old.match(/\r\n|\r|\n/)?.[0] || doc.eol;
+  const endings = old.match(/\r\n|\r|\n/g) ?? [];
+  const trailing = text.slice(end).match(/^(?:\r\n|\r|\n)/)?.[0] || doc.eol;
   const firstLine = parsed.offsets.indexOf(start);
   const headings = new Map(parsed.outline.map(h => [h.line, h]));
-  let lastLevel = 0;
+  let underlineSize = 0;
   const lines = [];
-  const original = normalize(old).split('\n');
+  const original = old.split(/\r\n|\r|\n/);
   for (let i = 0; i < original.length; i++) {
-    if (skip.has(firstLine + i)) continue;
     const heading = headings.get(firstLine + i);
-    lastLevel = step(heading?.level ?? 0);
+    const lastLevel = step(heading?.level ?? 0);
+    let eol = endings[i] ?? trailing;
     let line = original[i];
     if (direction && heading && heading.underline > heading.line + 1) {
       const underline = heading.underline - firstLine;
-      line = original.slice(i, underline).join(useSetext(lastLevel) ? eol : ' ');
+      eol = endings[underline - 1];
+      line = useSetext(lastLevel)
+        ? text.slice(parsed.offsets[heading.line], parsed.offsets[heading.underline] - eol.length)
+        : original.slice(i, underline).join(' ');
       i = underline;
+    } else if (skip.has(firstLine + i + 1)) {
+      // The line after the underline keeps its original separator.
+      i++;
     }
     const body = line.replace(/^ {0,3}#{1,6}(?:[ \t]+|$)/, '');
-    lines.push(useSetext(lastLevel) ? body + eol + (lastLevel === 1 ? '===' : '---') : prefix(lastLevel) + body);
+    const underline = useSetext(lastLevel) ? eol + (lastLevel === 1 ? '===' : '---') : '';
+    underlineSize = underline.length;
+    lines.push((underline ? body + underline : prefix(lastLevel) + body) + (endings[i] ?? ''));
   }
-  const result = lines.join(eol);
+  const result = lines.join('');
   if (doc.replace(start, end, result)) changed();
-  editAt(start + result.length - (useSetext(lastLevel) ? 3 + eol.length : 0));
+  editAt(start + result.length - underlineSize);
 }
 
 function leaveTable(table) {

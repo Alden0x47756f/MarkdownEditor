@@ -39,13 +39,16 @@ export function replacement(before, after) {
 
 // A textarea exposes LF even when the backing file has mixed Windows/Unix endings.
 // Translate just its changed span. Existing line endings around that span survive.
-export function textareaEdit(raw, nextValue, preferredEol = '\n') {
+export function textareaEdit(raw, nextValue, preferredEol = '\n', retainLineEndings = false) {
   const delta = replacement(normalize(raw), nextValue);
   const start = rawIndex(raw, delta.start);
   const end = rawIndex(raw, delta.end);
-  const eol = raw.slice(start, end).match(/\r\n|\r|\n/)?.[0]
+  const endings = raw.slice(start, end).match(retainLineEndings ? /\r\n|\r|\n/g : /\r\n|\r|\n/);
+  const eol = endings?.[0]
     || raw.slice(start).match(/\r\n|\r|\n/)?.[0] || preferredEol;
-  return { start, end, insert: delta.insert.replace(/\n/g, eol) };
+  let line = 0;
+  const insert = delta.insert.replace(/\n/g, () => retainLineEndings ? endings?.[line++] ?? eol : eol);
+  return { start, end, insert };
 }
 
 // Apply a non-user change (rebasing an image URL on Save As) through a

@@ -82,7 +82,43 @@ export async function checkEditorPreferences(page, send, snapshot) {
     await run.evaluate(el => getSelection().setBaseAndExtent(el.firstChild, 1, el.closest('p').lastChild, 2));
     assert.equal((await clipboard('copy')).text, opening + '乙丙' + closing + ' 后');
   }
-  await prefs({ indent: 4, alignIndent: true }, { headingStyle: 'setext', bulletMarker: '+', orderedStyle: 'one' });
+  // A selection ending at column zero of the next row stops before that
+  // row. Styling must not homogenize any of the selected line separators.
+  await prefs({ revealMarkupOnFocus: false, indent: 2, alignIndent: false }, { headingStyle: 'atx' });
+  const mixed = 'aaa\r\nbbb\nccc\rddd';
+  for (const source of [true, false]) {
+    for (const [id, prefix] of [['quote', '> '], ['h2', '## '], ['indent', '  ']]) {
+      await load(mixed, source);
+      if (source) await select(0, 12);
+      else {
+        await page.locator('#paper p').click();
+        await page.locator('#paper p').evaluate(p => getSelection().setBaseAndExtent(p.firstChild, 0, p.firstChild, 12));
+      }
+      await command(id);
+      assert.equal(await snapshot(), mixed.replace(/aaa|bbb|ccc/g, word => prefix + word), id + ' source=' + source);
+      await command('undo');
+      assert.equal(await snapshot(), mixed);
+    }
+  }
+  for (const [id, prefix] of [['quote', '> # '], ['h2', '## '], ['paragraph', ''], ['indent', '  # '], ['bulletList', '- # ']]) {
+    await load('# aaa\r\n# bbb\n# ccc\r# ddd');
+    await page.locator('#paper h1').evaluateAll(rows =>
+      getSelection().setBaseAndExtent(rows[0].firstChild, 0, rows[3].firstChild, 0));
+    await command(id);
+    assert.equal(await snapshot(), mixed.replace(/aaa|bbb|ccc/g, word => prefix + word).replace('ddd', '# ddd'), id);
+  }
+  await load('> aaa\r\n> bbb\n> ccc\r> ddd');
+  await page.locator('#paper blockquote p').evaluate(p =>
+    getSelection().setBaseAndExtent(p.firstChild, 0, p.firstChild, 12));
+  await command('quote');
+  assert.equal(await snapshot(), '> > aaa\r\n> > bbb\n> > ccc\r> ddd');
+  await prefs({ revealMarkupOnFocus: true, indent: 4, alignIndent: true }, { headingStyle: 'setext', bulletMarker: '+', orderedStyle: 'one' });
+  await load('A\r\nlong title\n---\r\n\r\nBody', true);
+  await select(3);
+  await command('headingUp');
+  assert.equal(await snapshot(), 'A\r\nlong title\n===\r\n\r\nBody');
+  await command('paragraph');
+  assert.equal(await snapshot(), 'A\r\nlong title\r\n\r\nBody');
   await load('Heading', true);
   await select(2);
   await command('h2');
