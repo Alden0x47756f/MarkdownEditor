@@ -8,6 +8,7 @@ import { checkInlineBreaks, checkFormatToggles, checkRunDeletion } from './inlin
 import { checkComposition, checkModeSelection } from './composition.js';
 import { checkLocalEditing } from './local-editing.js';
 import { checkArrowNavigation } from './arrow-navigation.js';
+import { checkBlankLines } from './blank-lines.js';
 import { checkRenderedEditing } from './rendered-edit.js';
 import { checkLinkActivation } from './links.js';
 import { checkContextAndImages } from './context-images.js';
@@ -74,6 +75,7 @@ try {
   await checkLocalEditing(page, send, snapshot);
   await checkListBreaks(page, send, snapshot);
   await checkArrowNavigation(page, send, snapshot);
+  await checkBlankLines(page, send, snapshot);
   await checkSelectionDeletion(page, send, snapshot);
   await checkSelectAll(page, send, snapshot);
   await checkRenderedEditing(page, send, snapshot);

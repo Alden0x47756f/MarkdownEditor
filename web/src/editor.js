@@ -107,10 +107,18 @@ function notifyOutline(data) {
   send('outline', { items });
 }
 
+let caretFrame;
 function changed() {
   // The native host needs the dirty flag while typing, and the exact document
   // on save/close. Do not serialize megabytes of Markdown on every keypress.
   send('change', { modified: doc.text !== savedText });
+  // Rendered edits prevent the browser's default input, including its scroll
+  // to the caret. Measure once after layout, even for a burst of Enter keys.
+  if (active?.rich && !caretFrame) caretFrame = requestAnimationFrame(() => {
+    caretFrame = null;
+    if (active?.rich && !active.rich.composition && document.activeElement === active.rich.root && getSelection().isCollapsed)
+      revealCaret();
+  });
   clearTimeout(outlineTimer);
   outlineTimer = setTimeout(() => notifyOutline(model.text === doc.text ? model : layout(doc.text, context)), 350);
 }
@@ -179,7 +187,7 @@ function redraw(typingPosition, localEdit = false) {
   active?.rich?.dispose();
   active = null;
   resetInlineMap(paper);
-  const editableGaps = !readOnly && !sourceMode && !editorOptions.revealMarkupOnFocus;
+  const editableGaps = !readOnly && !sourceMode;
   model = layout(doc.text, { ...context, windowSyntax, hasEarlierPage, editableGaps, typingPosition });
   if (editableGaps && doc.text) model.blocks = withBlankLines(model);
   notifyOutline(model);
@@ -687,7 +695,7 @@ function openRuleEdge(index, direction, rule) {
   const row = document.createElement('section');
   row.className = 'block';
   paper.children[index].insertAdjacentElement(forward ? 'afterend' : 'beforebegin', row);
-  // Reveal-on-focus hides existing blank rows. Use one when available.
+  // Reuse the separator before a rule when no editable row is visible.
   let suffix = forward ? '' : eol + eol;
   if (!forward && rule.line > 0) {
     const prior = doc.text.slice(model.offsets[rule.line - 1], rule.start);
@@ -734,7 +742,7 @@ function editAt(position, selectionEnd = position, typing = false) {
     let el = paper.children[index];
     let start = b.start;
     let end = b.end;
-    if (!editorOptions.revealMarkupOnFocus) {
+    if (b.blank || !editorOptions.revealMarkupOnFocus) {
       // Before typing, Markdown still sees one list around an empty paragraph.
       if (pos === selectionEnd && ['ordered_list_open','bullet_list_open'].includes(b.type)
           && (pos === 0 || /[\r\n]/.test(doc.text[pos - 1])) && /[\r\n]/.test(doc.text[pos] ?? '')) {
@@ -795,7 +803,7 @@ function editAt(position, selectionEnd = position, typing = false) {
     }
     activate(start, end, el, pos, selectionEnd, index);
   } else if (selectionEnd === pos) {
-    // Blank lines and reference definitions are intentionally absent from rendered HTML.
+    // Paragraph separators and reference definitions have no editing host.
     index = model.blocks.findIndex(b => b.start > pos);
     const prev = index < 0 ? model.blocks.at(-1) : model.blocks[index - 1];
     const next = model.blocks[index];
@@ -1370,6 +1378,23 @@ function restoreForClick() {
   if (active || model.text !== doc.text) redraw(undefined, true);
 }
 
+// Both the minimum-height article and the page padding can receive a click
+// below the last row. Keep a real caret there, even after leaving a textarea.
+function focusDocumentTail(e) {
+  if (readOnly || sourceMode || e.shiftKey || !getSelection().isCollapsed) return false;
+  const last = paper.lastElementChild;
+  const bottom = last ? last.getBoundingClientRect().bottom : paper.getBoundingClientRect().top;
+  if (e.clientY < bottom) return false;
+  if (active?.pendingGap && active.index < 0 && active.end === doc.text.length) {
+    (active.rich?.root ?? active.input).focus({ preventScroll: true });
+    return true;
+  }
+  if (doc.text && !/[\r\n][ \t]*$/.test(doc.text)) return false;
+  editAt(doc.text.length);
+  revealCaret();
+  return true;
+}
+
 paper.addEventListener('click', e => {
   if (handedOffSelection && e.detail) {
     e.preventDefault();
@@ -1401,6 +1426,7 @@ paper.addEventListener('click', e => {
   const object = target.closest('eq[data-tex],eqn[data-tex],img');
   if (object && editInlineObject(object)) return;
   if (target.closest('summary') || !window.getSelection().isCollapsed) return;
+  if (target === paper && focusDocumentTail(e)) return;
   const rule = target.closest('.rule-block');
   if (rule) {
     const line = rule.querySelector('hr').getBoundingClientRect();
@@ -1473,7 +1499,7 @@ paper.addEventListener('click', e => {
   } else editAt(doc.text.length);
 });
 document.querySelector('#page').addEventListener('click', e => {
-  if (e.target.id !== 'page') return;
+  if (e.target.id !== 'page' || focusDocumentTail(e)) return;
   const right = paper.getBoundingClientRect().right;
   if (!readOnly && !sourceMode && e.clientX >= right && window.getSelection().isCollapsed) {
     const edge = document.elementFromPoint(right - 1, e.clientY);
@@ -2390,7 +2416,11 @@ function putCaret(host, point) {
     releaseCaretHost();
     editAt(pos);
   }
-  const field = active?.input;
+  revealCaret();
+  return true;
+}
+
+function revealCaret() {
   if (active?.rich) {
     const sel = getSelection();
     const range = sel.rangeCount && sel.getRangeAt(0).cloneRange();
@@ -2404,8 +2434,7 @@ function putCaret(host, point) {
     const box = range && range.getBoundingClientRect();
     if (box?.height && (box.bottom > innerHeight || box.top < 0))
       window.scrollBy(0, box.top < 0 ? box.top - 12 : box.bottom - innerHeight + 12);
-  } else field?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  return true;
+  } else active?.input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function enterCaretHost(host, forward, vertical) {
