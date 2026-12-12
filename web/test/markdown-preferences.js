@@ -75,6 +75,17 @@ export async function checkMarkdownPreferences(page, send, snapshot) {
   await send({ type: 'command', id: 'outdent' });
   assert.equal(await code.inputValue(), 'a\nb');
   await has('.code-gutter > span', 2);
+  await load(tick + 'js\nabcdef\nghijkl\n' + tick);
+  const xy = await page.locator('#paper pre code').evaluate(el => {
+    const r = new Range();
+    r.setStart(el.firstChild, 2);
+    r.collapse(true);
+    const box = r.getBoundingClientRect();
+    return [box.left, box.top + box.height / 2];
+  });
+  await page.mouse.click(...xy);
+  await page.keyboard.insertText('中');
+  assert.equal(await snapshot(), tick + 'js\nab中cdef\nghijkl\n' + tick, 'line numbers do not shift the caret');
   for (const [language, src] of [['flow','a=>start: 开始\nb=>end: 结束\na->b'],['sequence','A->B: ping'],['mermaid','flowchart TD\nA --> B']]) {
     const raw = tick + language + '\n' + src + '\n' + tick;
     await set({ diagrams: true });

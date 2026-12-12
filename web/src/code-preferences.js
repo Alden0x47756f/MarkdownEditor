@@ -15,7 +15,8 @@ export function numberCode(body, text) {
     line.dataset.line = i + 1;
     // Mirror logical row height only when wrapping; labels remain outside
     // selectable code and follow the same breaks in preview and edit mode.
-    if (prefs.codeWrap) line.textContent = row || '\u200b';
+    // Generated content mirrors wrapping without adding text to DOM ranges.
+    if (prefs.codeWrap) line.dataset.mirror = row || '\u200b';
     return line;
   }));
   body.style.setProperty('--gutter-digits', String(rows.length).length);
