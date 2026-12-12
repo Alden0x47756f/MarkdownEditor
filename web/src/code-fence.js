@@ -122,8 +122,10 @@ export class CodeFence {
     const atLineStart = !edit.start || this.value[edit.start - 1] === '\n';
     const added = lines.slice(first, next).map((code, i) => {
       const last = first + i + 1 === next;
-      const original = last && (i > 0 || atLineStart) ? tail
-        : first + i < prev ? old[first + i] : null;
+      // An inserted row gets the block's continuation indent. Preserve
+      // literal tabs on the existing side of the split only.
+      const index = first + i + (atLineStart ? prev - next : 0);
+      const original = index >= first && index < prev ? old[index] : null;
       const preserve = original && code.startsWith(original.virtual);
       const prefix = preserve ? original.prefix : this.continuation;
       const virtual = preserve ? original.virtual : '';
