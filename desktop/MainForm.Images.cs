@@ -26,8 +26,7 @@ internal sealed partial class MainForm
         if (settings.AllowYamlImageUpload && (input.Remote == null ? settings.ApplyLocalImageRule : settings.ApplyRemoteImageRule)) {
             string header;
             if (large == null) {
-                await Snapshot();
-                header = liveText;
+                header = await Snapshot();
             } else {
                 large.Flush();
                 header = engine.Call(new { op = "read", offset = 0, limit = 1024 * 1024 }).GetProperty("text").GetString() ?? "";

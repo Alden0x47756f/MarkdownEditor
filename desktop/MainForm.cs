@@ -17,7 +17,7 @@ internal sealed partial class MainForm : Form
     EditorBrowser? browser;
     LargeDocumentView? large;
     bool browserReady, dirty, source, closing, startupComplete, imported;
-    string currentPath="", importDirectory="", engineText="", savedText="", liveText="";
+    string currentPath="", importDirectory="", engineText="", savedText="";
     string BaseDirectory=>currentPath.Length==0?importDirectory:Path.GetDirectoryName(currentPath)??"";
 
     public MainForm(string? initial)
@@ -162,7 +162,7 @@ internal sealed partial class MainForm : Form
         else {
             if(NeedsWindowedEditor(data))MountLarge(size);
             else {
-                engineText=savedText=liveText=data;
+                engineText=savedText=data;
                 try {
                     if(browser==null) {
                         browser=new EditorBrowser{Dock=DockStyle.Fill};
@@ -213,7 +213,7 @@ internal sealed partial class MainForm : Form
     void MountLarge(long size)
     {
         if(browser!=null){browserReady=false;browser.Message-=Receive;documentHost.Controls.Remove(browser);browser.Dispose();browser=null;}
-        engineText=savedText=liveText="";
+        engineText=savedText="";
         large=new LargeDocumentView(engine,settings){Dock=DockStyle.Fill};
         large.SetTheme(settings.Theme,settings.NightMode);
         large.ApplyPreferences();
@@ -221,7 +221,7 @@ internal sealed partial class MainForm : Form
         large.SourceContextRequested += (point, selected) => ShowDocumentMenu(point, selected, false);
         large.HostMessage+=Receive;
         large.SetShortcuts(ShortcutMap());
-        large.Edited+=modified=>{if(large==mounted){dirty=imported || modified;UpdateState();}};
+        large.Edited+=modified=>{if(large==mounted)SetModified(modified);};
         large.StatusChanged+=s=>{if(large==mounted)details.Text=s;};
         large.ModeChanged+=()=>{if(large==mounted)UpdateState();};
         large.OutlineChanged+=items=>{
@@ -231,13 +231,19 @@ internal sealed partial class MainForm : Form
         };
         documentHost.Controls.Add(large);LayoutSidebar();large.OpenDocument(size);large.Focus();
     }
-    async Task Snapshot()
+    async Task<string> Snapshot(bool saving = false)
     {
-        if(!browserReady)return;
-        var msg=await browser!.RequestAsync("snapshot","snapshot");
-        SetLive(msg.GetProperty("text").GetString()??"");
+        if(!browserReady)return "";
+        var msg=await browser!.RequestAsync(saving ? "saveSnapshot" : "snapshot","snapshot");
+        string text=msg.GetProperty("text").GetString()??"";
+        SetModified(text!=savedText);
+        return text;
     }
-    void SetLive(string text){liveText=text;bool changed=imported || liveText!=savedText;if(changed!=dirty){dirty=changed;UpdateState();}}
+    void SetModified(bool modified)
+    {
+        bool changed=imported || modified;
+        if(changed!=dirty){dirty=changed;UpdateState();}
+    }
     string NameOfDocument()=>string.IsNullOrEmpty(currentPath)?"未命名.md":Path.GetFileName(currentPath);
     string? DocumentUrl()=>BaseDirectory.Length>0?new Uri(Path.Combine(BaseDirectory,NameOfDocument())).AbsoluteUri:null;
     void UpdateState()
@@ -269,27 +275,27 @@ internal sealed partial class MainForm : Form
         // Freeze the active editor while taking its final snapshot and committing the file.
         panes.Enabled=false;
         try {
-            large?.Flush(); await Snapshot();
-            string textToSave=liveText;
+            large?.Flush();
+            string textToSave=await Snapshot(saving:true);
             ImageReferences.PathChange[] imageChanges=[];
             if(large==null){
                 string destination=Path.GetDirectoryName(Path.GetFullPath(target))!;
                 if(BaseDirectory.Length>0 && !string.Equals(BaseDirectory,destination,StringComparison.OrdinalIgnoreCase))
-                    textToSave=ImageReferences.ForSaveAs(liveText,BaseDirectory,destination,out imageChanges);
+                    textToSave=ImageReferences.ForSaveAs(textToSave,BaseDirectory,destination,out imageChanges);
                 if(engineText!=textToSave) {
                     engine.Call(new{op="edit",start=0,end=Encoding.UTF8.GetByteCount(engineText),text=textToSave});
                     engineText=textToSave;
                 }
             }
             var result=await Task.Run(()=>engine.Call(new{op="save",path=target}));
-            currentPath=target; importDirectory=""; savedText=liveText=textToSave; imported=false; dirty=false;
+            currentPath=target; importDirectory=""; savedText=textToSave; imported=false; dirty=false;
             large?.MarkSaved(target);
             if(browserReady){
                 bool moved=!string.Equals(browser!.BaseDirectory,BaseDirectory,StringComparison.OrdinalIgnoreCase);
                 browser.BaseDirectory=BaseDirectory;
                 browser.DocumentUrl=DocumentUrl();
-                if(moved) browser.Send(new {type="relocate",changes=imageChanges.Select(edit=>
-                    new {start=edit.Start,end=edit.End,insert=edit.Insert})});
+                browser.Send(new {type="saved",changes=moved ? imageChanges.Select(edit=>
+                    new {start=edit.Start,end=edit.End,insert=edit.Insert}) : null});
             }
             Remember(target);UpdateState();RefreshSide();ShowInfo(result.GetProperty("size").GetInt64());
             return true;
@@ -342,7 +348,7 @@ internal sealed partial class MainForm : Form
                 if (msg.TryGetProperty("session", out var session) && session.TryGetInt64(out long number) && number == documentMenuSession)
                     documentMenu?.Close();
                 break;
-            case "change":SetLive(msg.GetProperty("text").GetString()??"");break;
+            case "change":SetModified(msg.GetProperty("modified").GetBoolean());break;
             case "mode":source=msg.GetProperty("source").GetBoolean();UpdateState();break;
             case "outline":
                 outline.Clear();

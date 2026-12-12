@@ -32,6 +32,7 @@ const source = document.querySelector('#source');
 const print = document.querySelector('#print');
 const page = document.querySelector('#page');
 const doc = new DocumentText();
+let savedText = '', saveCandidate = null;
 let sourceMode = false;
 let readOnly = false;
 let taskPage = null;
@@ -107,9 +108,11 @@ function notifyOutline(data) {
 }
 
 function changed() {
-  send('change', { text: doc.text });
+  // The native host needs the dirty flag while typing, and the exact document
+  // on save/close. Do not serialize megabytes of Markdown on every keypress.
+  send('change', { modified: doc.text !== savedText });
   clearTimeout(outlineTimer);
-  outlineTimer = setTimeout(() => notifyOutline(layout(doc.text, context)), 350);
+  outlineTimer = setTimeout(() => notifyOutline(model.text === doc.text ? model : layout(doc.text, context)), 350);
 }
 
 const sectionMarkup = new WeakMap();
@@ -2764,12 +2767,24 @@ settings({ shortcuts });
 bridge?.addEventListener('message', ({ data }) => {
   switch (data.type) {
     case 'exportContext': htmlSections = null; context = { ...exportContext(data), segmented: data.segmented === true, equationOffset: 0 }; break;
-    case 'relocate': relocateDocument(data.changes); break;
+    case 'saved':
+      if (saveCandidate === null) break;
+      savedText = saveCandidate;
+      saveCandidate = null;
+      if (data.changes) {
+        const unchanged = doc.text === savedText;
+        relocateDocument(data.changes);
+        if (unchanged) savedText = doc.text;
+      }
+      send('change', { modified: doc.text !== savedText });
+      break;
     case 'load':
       viewport?.dispose();
       viewport = null;
       clearTimeout(outlineTimer);
       doc.load(data.text ?? '', data.defaultEol ?? '\n');
+      savedText = doc.text;
+      saveCandidate = null;
       lastOutline = '';
       lastPosition = 0;
       readOnly = Boolean(data.readOnly);
@@ -2788,6 +2803,7 @@ bridge?.addEventListener('message', ({ data }) => {
       send('mode', { source: sourceMode });
       break;
     case 'pageScroll': viewport?.scroll(data.direction, data.page === true); break;
+    case 'saveSnapshot':
     case 'snapshot': {
       syncInput();
       let text = doc.text;
@@ -2798,6 +2814,7 @@ bridge?.addEventListener('message', ({ data }) => {
         text = text.slice(0, start) + (draft && pendingGap || '') +
           rich.snapshot(draft) + suffix + text.slice(end);
       }
+      if (data.type === 'saveSnapshot') saveCandidate = text;
       send('snapshot', { token: data.token, text });
       break;
     }

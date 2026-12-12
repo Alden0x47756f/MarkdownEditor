@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 
 export async function checkLocalEditing(page, send, snapshot) {
   await send({ type: 'preferences', editor: { revealMarkupOnFocus: false } });
+  const message = () => page.evaluate(() => window.records.findLast(r => r.type === 'change'));
+  await send({ type: 'load', text: '保存起点' });
+  await page.getByText('保存起点', { exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText('一');
+  assert.deepEqual(await message(), { type: 'change', modified: true });
+  await send({ type: 'saveSnapshot', token: 'save-point' });
+  await page.keyboard.insertText('二');
+  await send({ type: 'saved' });
+  assert.equal((await message()).modified, true);
+  await send({ type: 'command', id: 'undo' });
+  assert.deepEqual(await message(), { type: 'change', modified: false });
+  assert.equal(await snapshot(), '保存起点一');
+  await send({ type: 'command', id: 'undo' });
+  assert.equal((await message()).modified, true);
+  await send({ type: 'command', id: 'redo' });
+  assert.equal((await message()).modified, false);
+  // Reading a snapshot after an edit is not a successful disk commit.
+  await page.keyboard.insertText('三');
+  await send({ type: 'saveSnapshot', token: 'save-failed' });
+  await send({ type: 'command', id: 'undo' });
+  assert.equal((await message()).modified, false);
   const original = ['编辑第一段', '编辑第二段', '下一段', '![图片](<../插图/a%23 b.png>)', '~~~js\nconst a = 1;\n~~~',
     ...Array.from({ length: 130 }, (_, i) => '第 ' + i + ' 段 **备注**')].join('\r\n\r\n');
   await send({ type: 'load', text: original });

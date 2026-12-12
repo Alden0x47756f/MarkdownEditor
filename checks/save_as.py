@@ -26,6 +26,9 @@ def check(exe, folder, with_image):
         def caret(text, offset):
             return js("[getSelection().focusNode?.data,getSelection().focusOffset]") == [text, offset]
 
+        def modified():
+            return win32gui.GetWindowText(root).startswith("●")
+
         wait_for(lambda: js("document.querySelector('#paper')?.innerText.includes('甲乙')"))
         js("""(() => {
             const paragraph = () => [...document.querySelectorAll('#paper p')].find(p => p.textContent === '甲乙');
@@ -37,6 +40,21 @@ def check(exe, folder, with_image):
         })()""")
         js.cdp("Input.insertText", text="编辑")
         wait_for(lambda: caret("甲编辑乙", 3))
+        wait_for(modified)
+        if with_image:
+            # An external rename + replacement makes Save fail. Its snapshot
+            # must never become the clean revision, even after undo/redo.
+            source.rename(folder / "original.md")
+            source.write_bytes(b"external edit")
+            command("save")
+            notice = wait_for(lambda: dialog_button(pid, "MarkdownEditor", "确定"))
+            win32gui.PostMessage(notice, win32con.BM_CLICK, 0, 0)
+            wait_for(lambda: not win32gui.IsWindow(notice))
+            assert modified() and source.read_bytes() == b"external edit"
+            command("undo")
+            wait_for(lambda: caret("甲乙", 1) and not modified())
+            command("redo")
+            wait_for(lambda: caret("甲编辑乙", 3) and modified())
         command("saveAs")
         dialog = wait_for(lambda: next((h for h in windows(pid) if win32gui.IsWindowVisible(h)
                                        and win32gui.GetWindowText(h) == "另存为"), 0))
@@ -51,15 +69,25 @@ def check(exe, folder, with_image):
         if with_image:
             wait_for(lambda: js("document.querySelector('#paper img')?.dataset.originalSrc") == "../a.png")
         wait_for(lambda: caret("甲编辑乙", 3))
+        assert not modified()
         command("undo")
         wait_for(lambda: caret("甲乙", 1))
+        wait_for(modified)
+        command("redo")
+        wait_for(lambda: caret("甲编辑乙", 3) and not modified())
+        command("undo")
+        wait_for(lambda: caret("甲乙", 1) and modified())
         command("save")
         wait_saved(target, (adjusted + "甲乙\r\n\r\n后文").encode())
         command("redo")
         wait_for(lambda: caret("甲编辑乙", 3))
         command("save")
         wait_saved(target, (adjusted + "甲编辑乙\r\n\r\n后文").encode())
-        assert source.read_bytes() == original
+        if with_image:
+            assert source.read_bytes() == b"external edit"
+            assert (folder / "original.md").read_bytes() == original
+        else:
+            assert source.read_bytes() == original
     print("PASS Save As keeps the caret, undo, redo and original bytes, with image:", with_image)
 
 
